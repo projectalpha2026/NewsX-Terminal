@@ -1,0 +1,47 @@
+test_calendar (test_newsx.CoreTests.test_calendar) ... ok
+test_cpi_no_monthly_confusion (test_newsx.CoreTests.test_cpi_no_monthly_confusion) ... ok
+test_dedup (test_newsx.CoreTests.test_dedup) ... ok
+test_fomc (test_newsx.CoreTests.test_fomc) ... ok
+test_oauth_signature (test_newsx.CoreTests.test_oauth_signature) ... ok
+test_ppi_nfp_gdp_pce (test_newsx.CoreTests.test_ppi_nfp_gdp_pce) ... ok
+test_rss_and_timestamp (test_newsx.CoreTests.test_rss_and_timestamp) ... ok
+test_text_only (test_newsx.CoreTests.test_text_only) ... ok
+test_untrusted_not_extract (test_newsx.CoreTests.test_untrusted_not_extract) ... ok
+test_untrusted_xml (test_newsx.CoreTests.test_untrusted_xml) ... ok
+test_429_disarm (test_newsx.EngineTests.test_429_disarm) ... ok
+test_budget (test_newsx.EngineTests.test_budget) ... ok
+test_classification (test_newsx.EngineTests.test_classification) ... ok
+test_disarmed (test_newsx.EngineTests.test_disarmed) ... ok
+test_duplicate (test_newsx.EngineTests.test_duplicate) ... ok
+test_restart_recovery (test_newsx.EngineTests.test_restart_recovery) ... ok
+test_stale_at_send (test_newsx.EngineTests.test_stale_at_send) ... ok
+test_success_once (test_newsx.EngineTests.test_success_once) ... ok
+test_timeout_no_retry (test_newsx.EngineTests.test_timeout_no_retry) ... ok
+test_api_auth_csrf (test_newsx.SecurityTests.test_api_auth_csrf) ... ok
+test_dashboard_and_nested_transactions (test_postgres.PostgreSQLTests.test_dashboard_and_nested_transactions) ... skipped 'Dedicated PostgreSQL integration database not configured'
+test_import_and_identity (test_postgres.PostgreSQLTests.test_import_and_identity) ... skipped 'Dedicated PostgreSQL integration database not configured'
+test_publish_and_recovery (test_postgres.PostgreSQLTests.test_publish_and_recovery) ... skipped 'Dedicated PostgreSQL integration database not configured'
+test_rollback (test_postgres.PostgreSQLTests.test_rollback) ... skipped 'Dedicated PostgreSQL integration database not configured'
+test_schema_persistence_and_lock (test_postgres.PostgreSQLTests.test_schema_persistence_and_lock) ... skipped 'Dedicated PostgreSQL integration database not configured'
+test_mapping_and_positional_access (test_postgres.RowTests.test_mapping_and_positional_access) ... ok
+test_disarmed_on_restart_and_no_ollama (test_server.HostedTests.test_disarmed_on_restart_and_no_ollama) ... ok
+test_host_and_origin (test_server.HostedTests.test_host_and_origin) ... ok
+test_probe_minimal (test_server.HostedTests.test_probe_minimal) ... ok
+test_secure_cookie_csrf_hsts (test_server.HostedTests.test_secure_cookie_csrf_hsts) ... ok
+test_invalid_configs (test_server.ServerConfigTests.test_invalid_configs) ... ok
+test_private_ollama (test_server.ServerConfigTests.test_private_ollama) ... ok
+test_railway_domain_and_port (test_server.ServerConfigTests.test_railway_domain_and_port) ... ok
+test_requires_postgres_not_volume (test_server.ServerConfigTests.test_requires_postgres_not_volume) ... ok
+test_single_worker (test_server.ServerConfigTests.test_single_worker) ... ok
+test_category_filter (test_v02.UpgradeTests.test_category_filter) ... ok
+test_config_api (test_v02.UpgradeTests.test_config_api) ... ok
+test_default_settings (test_v02.UpgradeTests.test_default_settings) ... ok
+test_fomc_dates_only (test_v02.UpgradeTests.test_fomc_dates_only) ... ok
+test_migration (test_v02.UpgradeTests.test_migration) ... ok
+test_related_conflict (test_v02.UpgradeTests.test_related_conflict) ... ok
+test_surprise_no_forecast (test_v02.UpgradeTests.test_surprise_no_forecast) ... ok
+
+----------------------------------------------------------------------
+Ran 42 tests in 0.884s
+
+OK (skipped=5)

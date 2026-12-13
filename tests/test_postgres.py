@@ -1,0 +1,65 @@
+"""Real PostgreSQL integration tests. Requires dedicated TEST_DATABASE_URL.
+Each test uses a separate schema; never point this at production.
+"""
+import os, unittest, tempfile, uuid
+from pathlib import Path
+from unittest.mock import patch, Mock
+from newsx.core import Store, stamp
+from newsx.postgres import Postgres, Row
+from newsx import app as web
+from newsx.import_sqlite import transfer
+from fastapi.testclient import TestClient
+
+class RowTests(unittest.TestCase):
+    def test_mapping_and_positional_access(self):
+        row=Row(a=1,b='two'); self.assertEqual(row[0],1); self.assertEqual(row['b'],'two'); self.assertEqual(dict(row),{'a':1,'b':'two'})
+
+@unittest.skipUnless(os.getenv('TEST_DATABASE_URL'),'Dedicated PostgreSQL integration database not configured')
+class PostgreSQLTests(unittest.TestCase):
+    def setUp(self):
+        self.url=os.environ['TEST_DATABASE_URL']
+        self.pg=Postgres(self.url).__enter__(); self.addCleanup(self.pg.__exit__,None,None,None)
+        self.schema='test_'+uuid.uuid4().hex
+        self.pg.conn.execute('CREATE SCHEMA '+self.schema)
+        self.addCleanup(self.pg.conn.execute,'DROP SCHEMA '+self.schema+' CASCADE')
+        self.pg.conn.execute('SET search_path TO '+self.schema)
+    def add(self,s,url='https://www.bls.gov/test',title='Consumer Price Index'):
+        s.add('bls',dict(title=title,url=url,summary='Over the last 12 months, the all items index increased 3.7 percent.',published=stamp()))
+        with s.db() as c:return c.execute('SELECT * FROM stories ORDER BY id DESC LIMIT 1').fetchone()
+    def test_schema_persistence_and_lock(self):
+        s=Store(None,self.pg); s.set('budget',12); r=self.add(s)
+        self.assertEqual(r['status'],'ready')
+        self.assertEqual(self.add(s,'https://www.bls.gov/other')['status'],'duplicate')
+        self.assertEqual(Store(None,self.pg).config()['budget'],12)
+        with self.assertRaises(RuntimeError):
+            with Postgres(self.url):pass
+    def test_publish_and_recovery(self):
+        s=Store(None,self.pg); e=web.Engine(s); r=self.add(s); e.armed=True
+        with patch.object(web,'credentials',return_value=('a','b','c','d')),patch.object(web.requests,'post',return_value=Mock(status_code=201,json=lambda:{'data':{'id':'123'}})) as post:
+            self.assertEqual(e.publish(r['id'],True)['status'],'published'); self.assertEqual(post.call_count,1)
+        with s.db() as c:
+            self.assertEqual(c.execute('SELECT result FROM attempts').fetchone()[0],'published')
+            c.execute("UPDATE stories SET status='sending' WHERE id=?",(r['id'],))
+            c.execute("UPDATE attempts SET result='sending'")
+        with Store(None,self.pg).db() as c:
+            self.assertEqual(c.execute('SELECT status FROM stories').fetchone()[0],'unknown')
+            self.assertEqual(c.execute('SELECT result FROM attempts').fetchone()[0],'unknown')
+    def test_dashboard_and_nested_transactions(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(web,'DATA',Path(tmp)),patch.object(web,'sessions',{}),patch.object(web,'login_attempts',[]):
+            web.setup('testing-password-123456',self.pg); self.add(web.store); client=TestClient(web.app)
+            r=client.post('/api/login',json={'password':'testing-password-123456'},headers={'Origin':'http://testserver'}); self.assertEqual(r.status_code,200)
+            self.assertEqual(client.get('/api/state').json()['database'],'PostgreSQL')
+            self.assertEqual(len(client.get('/api/stories').json()),1)
+    def test_import_and_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/'newsx.db'; s=Store(str(source)); r=self.add(s); s.set('budget',77)
+            counts=transfer(source,self.pg); self.assertEqual(counts['stories'],1)
+            target=Store(None,self.pg); self.assertEqual(target.config()['budget'],77)
+            self.assertGreater(self.add(target,'https://www.bls.gov/other')['id'],r['id'])
+            with self.assertRaises(ValueError):transfer(source,self.pg)
+    def test_rollback(self):
+        s=Store(None,self.pg)
+        with self.assertRaises(ValueError):
+            with s.db() as c:
+                c.execute("INSERT INTO logs(at,level,message) VALUES ('a','b','c')"); raise ValueError('rollback')
+        with s.db() as c:self.assertEqual(c.execute('SELECT COUNT(*) FROM logs').fetchone()[0],0)
