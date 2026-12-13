@@ -5,13 +5,13 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 import requests
 from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from contextlib import asynccontextmanager
 from .core import *
 from .intelligence import parse_fomc
 from . import autonomy as au, ai as cloud_ai
-from . import __version__
+from . import __version__, xauth, weekly
 from .marketdata import Client, PROVIDERS, DEFAULT_WATCH, FRED_UNITS, unix
 
 ROOT=Path(__file__).resolve().parent.parent
@@ -38,7 +38,7 @@ def credentials():
     return tuple((os.environ.get(k) or values.get(k,'')).strip() for k in KEYS)
 
 def fetch(url,headers=None,params=None):
-    with requests.get(url,headers={'User-Agent':'NEWSX/0.2.4 news reader',**(headers or {})},params=params,timeout=(5,12),allow_redirects=False,stream=True) as r:
+    with requests.get(url,headers={'User-Agent':'NEWSX/0.2.5 news reader',**(headers or {})},params=params,timeout=(5,12),allow_redirects=False,stream=True) as r:
         if r.status_code==304: return None,r.headers
         if r.status_code!=200: raise RuntimeError('HTTP '+str(r.status_code))
         chunks=[]; size=0
@@ -51,7 +51,32 @@ def fetch(url,headers=None,params=None):
 HOSTS={'fed':{'www.federalreserve.gov'},'bls':{'www.bls.gov'},'bea':{'www.bea.gov','apps.bea.gov'}}
 class Engine:
     def __init__(self,store):
-        self.s=store; self.stop=threading.Event(); self.wake=threading.Event(); self.lock=threading.RLock(); self.armed=False; self.next={}; self.running=False; self.market_client=Client(fetch); self.ai_lock=threading.Lock(); self.ai_next=0
+        self.s=store; self.stop=threading.Event(); self.wake=threading.Event(); self.lock=threading.RLock(); self.armed=False; self.next={}; self.running=False; self.market_client=Client(fetch); self.ai_lock=threading.Lock(); self.ai_next=0; self.legacy_lock=None; self.xaccount=xauth.Account(store)
+    def oauth_mode(self):
+        return xauth.selected() or self.xaccount.row() is not None
+    def x_ready(self):
+        return self.xaccount.status()['ready'] if self.oauth_mode() else all(credentials())
+    def x_headers(self,method,url,keys=None):
+        if self.oauth_mode():
+            try:
+                token,uid=self.xaccount.access();return {'Authorization':'Bearer '+token},uid
+            except xauth.AuthError as e:
+                self.armed=False;raise HTTPException(409,str(e)) from None
+        keys=keys or credentials()
+        if not all(keys):raise HTTPException(409,'X credentials not configured')
+        if self.legacy_lock:
+            uid,expected=self.legacy_lock
+            if not hmac.compare_digest(expected,hashlib.sha256(json.dumps(keys).encode()).hexdigest()):
+                self.armed=False;raise HTTPException(409,'Legacy credentials changed; rearm after verifying account')
+            return {'Authorization':oauth_header(method,url,keys)},uid
+        return {'Authorization':oauth_header(method,url,keys)},None
+    def renew_x(self):
+        with self.lock:
+            if not self.oauth_mode():return
+            status=self.xaccount.status()
+            if status.get('ready') and status.get('refresh_due'):
+                try:self.xaccount.access()
+                except xauth.AuthError:self.armed=False;self.s.log('WARN','X renewal requires reconnection')
     def source(self,src):
         sid,name,url,category,official,interval=src
         with self.s.db() as c: state=dict(c.execute('SELECT * FROM sources WHERE id=?',(sid,)).fetchone())
@@ -117,16 +142,22 @@ class Engine:
         for name,url in CALENDARS.items():
             try:
                 raw,_=fetch(url); events=list(parse_calendar(raw.decode('utf-8-sig'),name))
+                if not events:raise ValueError('No parseable future calendar events')
                 with self.s.db() as c:
                     c.execute('DELETE FROM calendar WHERE source=?',(name,)); c.executemany('INSERT INTO calendar VALUES (?,?,?) ON CONFLICT DO NOTHING',[(e['source'],e['time'],e['title']) for e in events])
+                    weekly.calendar_health(c,name)
                 self.s.log('INFO',name+' calendar refreshed: '+str(len(events)))
-            except Exception as e:self.s.log('WARN',name+' calendar unavailable: '+type(e).__name__)
+            except Exception as e:
+                with self.s.db() as c:c.execute('DELETE FROM weekly_calendar_health WHERE source=?',(name,))
+                self.s.log('WARN',name+' calendar unavailable: '+type(e).__name__)
         try:
             raw,_=fetch('https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm'); rows=parse_fomc(raw,now())
             if not rows: raise ValueError('No recognized future meeting dates')
             with self.s.db() as c:
-                c.execute('DELETE FROM fomc_dates'); c.executemany('INSERT INTO fomc_dates VALUES (?,?)',rows)
-        except Exception as e:self.s.log('WARN','FOMC calendar unavailable: '+type(e).__name__)
+                c.execute('DELETE FROM fomc_dates'); c.executemany('INSERT INTO fomc_dates VALUES (?,?)',rows); weekly.calendar_health(c,'FOMC')
+        except Exception as e:
+            with self.s.db() as c:c.execute("DELETE FROM weekly_calendar_health WHERE source='FOMC'")
+            self.s.log('WARN','FOMC calendar unavailable: '+type(e).__name__)
     def markets(self):
         # Public Coinbase Exchange 24-hour stats; monitor only, manual publication until terms reviewed.
         for symbol in ('BTC-USD','ETH-USD','SOL-USD','XRP-USD'):
@@ -180,7 +211,7 @@ class Engine:
                 if re.search(r'consumer price|producer price|employment situation|gross domestic product|personal income|retail|job openings|industrial production|unemployment|housing starts',name,re.I):
                     rows.append(('FRED date only',day,name))
             with self.s.db() as c:
-                c.execute("DELETE FROM calendar WHERE source='FRED date only'");c.executemany('INSERT INTO calendar VALUES (?,?,?) ON CONFLICT DO NOTHING',rows)
+                c.execute("DELETE FROM calendar WHERE source='FRED date only'");c.executemany('INSERT INTO calendar VALUES (?,?,?) ON CONFLICT DO NOTHING',rows); weekly.calendar_health(c,'FRED date only')
         except Exception:self.s.log('WARN','FRED release dates unavailable')
     def backup(self):
         if self.s.postgres is not None: return  # PostgreSQL backups are managed by the database service.
@@ -212,7 +243,7 @@ class Engine:
         self.running=True
         try:
             self.s.log('INFO','Scanner started; live publishing disarmed')
-            with ThreadPoolExecutor(max_workers=5) as pool:
+            with ThreadPoolExecutor(max_workers=5) as pool, ThreadPoolExecutor(max_workers=1) as weekly_pool:
                 pending={}
                 while not self.stop.is_set():
                     cfg=self.s.config(); t=time.monotonic()
@@ -225,7 +256,7 @@ class Engine:
                         with self.s.db() as c: near=c.execute('SELECT 1 FROM calendar WHERE time BETWEEN ? AND ? LIMIT 1',(stamp(now()-timedelta(minutes=10)),stamp(now()+timedelta(minutes=5)))).fetchone()
                         def submit(key,interval,fn,*args):
                             if key not in pending and t>=self.next.get(key,0):
-                                self.next[key]=t+interval; pending[key]=pool.submit(fn,*args)
+                                self.next[key]=t+interval; pending[key]=(weekly_pool if key=='weekly' else pool).submit(fn,*args)
                         for src in SOURCES:
                             sid=src[0]; interval=max(src[5],cfg['interval'])
                             if near and sid in ('bls','bea'):interval=src[5]
@@ -236,6 +267,8 @@ class Engine:
                         for provider,(_,_,seconds) in PROVIDERS.items():submit(provider,seconds,self.tradfi,provider)
                         submit('fred_calendar',3600,self.fred_calendar)
                         self.auto()
+                        submit('x_renew',60,self.renew_x)
+                        submit('weekly',15,weekly.tick,self)
                     self.wake.wait(1); self.wake.clear()
         finally:self.armed=False; self.running=False
     def auto(self):
@@ -243,7 +276,7 @@ class Engine:
         if self.stop.is_set() or cfg['mode']!='automatic' or not self.armed or cfg['paused']:return
         with self.s.db() as c:
             c.execute("UPDATE stories SET status='stale',reason='Expired in queue' WHERE status='ready' AND (published IS NULL OR published<?)",(stamp(now()-timedelta(minutes=cfg['max_age'])),))
-            ids=[r[0] for r in c.execute("SELECT id FROM stories WHERE status='ready' ORDER BY score DESC,published ASC,id ASC LIMIT 20")]
+            ids=[r[0] for r in c.execute("SELECT id FROM stories WHERE status='ready' ORDER BY CASE WHEN headline LIKE 'BREAKING:%' THEN 0 ELSE 1 END,score DESC,published ASC,id ASC LIMIT 20")]
         for id in ids:
             try:self.publish(id,auto=True)
             except HTTPException as exc:
@@ -253,7 +286,10 @@ class Engine:
         with self.lock:
             cfg=self.s.config(); keys=credentials()
             if self.stop.is_set() or not self.armed or cfg['paused'] or cfg['mode']=='simulation' or (auto and cfg['mode']!='automatic'):raise HTTPException(409,'Live publishing is disarmed, paused or simulation mode')
-            if not all(keys):raise HTTPException(409,'X credentials not configured')
+            if not self.x_ready():
+                self.armed=False;raise HTTPException(409,'X credentials not configured or account not connected')
+            url='https://api.x.com/2/tweets'
+            headers,uid=self.x_headers('POST',url,keys)
             with self.s.db() as c:
                 if self.s.postgres is None: c.execute('BEGIN IMMEDIATE')
                 r=c.execute('SELECT * FROM stories WHERE id=?',(id,)).fetchone()
@@ -283,20 +319,23 @@ class Engine:
                         verified=ext and ext[0]==r['headline'] and ext[1]==ev
                     if not verified or c.execute('SELECT 1 FROM editorial_flags WHERE story=? OR related=?',(id,id)).fetchone():
                         c.execute("UPDATE stories SET status='review',reason='Evidence no longer eligible; inspect source and rights' WHERE id=?",(id,));return {'status':'review'}
-                if c.execute("SELECT 1 FROM stories WHERE status IN ('unknown','sending') LIMIT 1").fetchone():
+                if weekly.cooldown(c) or c.execute('SELECT 1 FROM retry_state WHERE not_before>? LIMIT 1',(stamp(),)).fetchone():
+                    self.armed=False;raise HTTPException(409,'X rate-limit cooldown still active')
+                if weekly.blocked(c) or c.execute("SELECT 1 FROM stories WHERE status IN ('unknown','sending') LIMIT 1").fetchone():
                     self.armed=False;raise HTTPException(409,'Uncertain X delivery must be reconciled before more sends')
                 
                 for old in c.execute("SELECT headline FROM stories WHERE (status IN ('published','unknown','sending') OR (status='rejected' AND reason='Uncertain delivery abandoned; never retry')) AND attempted>?",(stamp(now()-timedelta(hours=24)),)):
                     if same(r['headline'],old['headline'] or '') or au.near_duplicate(r['headline'],old['headline'] or ''):
                         c.execute("UPDATE stories SET status='duplicate',reason='Similar headline already sent or unresolved' WHERE id=?",(id,));return {'status':'duplicate'}
-                month=now().strftime('%Y-%m'); used=c.execute('SELECT COALESCE(SUM(cost),0) FROM attempts WHERE substr(at,1,7)=?',(month,)).fetchone()[0]
+                month=now().strftime('%Y-%m'); used=weekly.used(c)
                 if used+cfg['price']>cfg['budget']+1e-9:
                     self.armed=False;raise HTTPException(409,'Estimated monthly publishing budget exhausted')
                 c.execute("UPDATE stories SET status='sending',attempted=?,cost=? WHERE id=?",(stamp(),cfg['price'],id)); attempt=c.execute('INSERT INTO attempts(story,at,cost,result) VALUES (?,?,?,?) RETURNING id',(id,stamp(),cfg['price'],'sending')).fetchone()[0]
+                if uid:c.execute('INSERT INTO x_attempt_identity VALUES (?,?,?)',(attempt,id,uid))
             url='https://api.x.com/2/tweets'; status='unknown'; reason='Uncertain delivery; inspect X before resolving'; xid=None; retry_at=None; code=None
             try:
                 if self.s.postgres is not None:self.s.postgres.check_lease()
-                response=requests.post(url,json={'text':r['headline']},headers={'Authorization':oauth_header('POST',url,keys)},timeout=(5,20),allow_redirects=False)
+                response=requests.post(url,json={'text':r['headline']},headers=headers,timeout=(5,20),allow_redirects=False)
                 if response.status_code in (200,201):
                     xid=str(response.json().get('data',{}).get('id',''))
                     if xid.isdigit():status='published'; reason='X confirmed post ID'
@@ -313,7 +352,9 @@ class Engine:
                 c.execute('UPDATE stories SET status=?,reason=?,xid=?,sent=? WHERE id=?',(status,reason,xid,stamp() if status=='published' else None,id)); c.execute('UPDATE attempts SET result=? WHERE id=?',(status,attempt))
                 if retry_at:c.execute('INSERT INTO retry_state VALUES (?,?,?) ON CONFLICT(story) DO UPDATE SET not_before=excluded.not_before,code=excluded.code',(id,retry_at,code))
                 else:c.execute('DELETE FROM retry_state WHERE story=?',(id,))
-            if status!='published':self.armed=False
+            if status!='published':
+                self.armed=False
+                if code==401 and self.oauth_mode():self.xaccount.mark('reconnect required')
             self.s.log('INFO' if status=='published' else 'WARN','Story '+str(id)+' '+status)
             return {'status':status,'xid':xid}
 
@@ -340,12 +381,12 @@ async def guard(req:Request,call_next):
         return await call_next(req)
     if req.headers.get('host','') not in hosts:return JSONResponse({'detail':'Invalid Host'},403)
     if req.method not in ('GET','HEAD') and req.headers.get('origin') not in origins:return JSONResponse({'detail':'Invalid Origin'},403)
-    if req.url.path.startswith('/api/') and req.url.path!='/api/login':
+    if (req.url.path.startswith('/api/') and req.url.path!='/api/login') or req.url.path=='/auth/x/callback':
         token=req.cookies.get('newsx_session','')
         with session_lock: sess=sessions.get(token)
         if not sess or sess[1]<time.time():return JSONResponse({'detail':'Authentication required'},401)
         if req.method not in ('GET','HEAD') and not hmac.compare_digest(req.headers.get('x-csrf-token',''),sess[0]):return JSONResponse({'detail':'Invalid CSRF token'},403)
-    response=await call_next(req); response.headers['Cache-Control']='no-store'; response.headers['X-Content-Type-Options']='nosniff'; response.headers['X-Frame-Options']='DENY'; response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    response=await call_next(req); response.headers['Referrer-Policy']='no-referrer'; response.headers['Cache-Control']='no-store'; response.headers['X-Content-Type-Options']='nosniff'; response.headers['X-Frame-Options']='DENY'; response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     if HOSTED_ORIGIN:response.headers['Strict-Transport-Security']='max-age=31536000'
     return response
 @app.api_route('/healthz',methods=['GET','HEAD'])
@@ -370,28 +411,80 @@ def login(data:dict):
     if len(pw)>256 or not hmac.compare_digest(hashlib.scrypt(pw.encode(),salt=salt,n=16384,r=8,p=1),password_hash):raise HTTPException(401,'Incorrect password')
     token=secrets.token_urlsafe(32); csrf=secrets.token_urlsafe(32)
     with session_lock:sessions[token]=(csrf,time.time()+12*3600)
-    r=JSONResponse({'csrf':csrf}); r.set_cookie('newsx_session',token,httponly=True,secure=bool(HOSTED_ORIGIN),samesite='strict',max_age=12*3600); return r
+    r=JSONResponse({'csrf':csrf}); r.set_cookie('newsx_session',token,httponly=True,secure=bool(HOSTED_ORIGIN),samesite='lax' if xauth.selected() else 'strict',max_age=12*3600); return r
 @app.get('/api/session')
 def session(req:Request):return {'csrf':sessions[req.cookies['newsx_session']][0]}
 @app.post('/api/logout')
 def logout(req:Request):
     with session_lock:sessions.pop(req.cookies.get('newsx_session'),None)
     r=JSONResponse({'ok':True});r.delete_cookie('newsx_session',secure=bool(HOSTED_ORIGIN),httponly=True,samesite='strict');return r
+def ai_summary(c):
+    month=now().strftime('%Y-%m');r=c.execute('SELECT COUNT(*),COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),COALESCE(SUM(estimated_cost),0),COALESCE(SUM(reserved_cost),0) FROM ai_usage WHERE substr(at,1,7)=?',(month,)).fetchone()
+    return dict(requests=r[0],input_tokens=r[1],output_tokens=r[2],estimated_cost=r[3],reserved_cost=r[4])
+
 @app.get('/api/state')
 def state():
     with store.db() as c:
         cfg=store.config()
-        counts={r[0]:r[1] for r in c.execute('SELECT status,COUNT(*) FROM stories GROUP BY status')}; month=now().strftime('%Y-%m'); cost=c.execute('SELECT COALESCE(SUM(cost),0) FROM attempts WHERE substr(at,1,7)=?',(month,)).fetchone()[0]
+        counts={r[0]:r[1] for r in c.execute('SELECT status,COUNT(*) FROM stories GROUP BY status')}; month=now().strftime('%Y-%m'); cost=weekly.used(c)
         day=now().astimezone(ZoneInfo('Asia/Manila')).replace(hour=0,minute=0,second=0,microsecond=0); today=c.execute("SELECT COUNT(*) FROM stories WHERE status='published' AND sent>=?",(stamp(day),)).fetchone()[0]
+        today+=c.execute("SELECT COUNT(*) FROM weekly_attempts WHERE result='published' AND at>=?",(stamp(day),)).fetchone()[0]
         detected_today=c.execute("SELECT COUNT(*) FROM stories WHERE detected>=? AND published>=? AND status NOT IN ('stale','duplicate')",(stamp(day),stamp(now()-timedelta(minutes=cfg['max_age'])))).fetchone()[0]
-        return {'version':__version__,'cloud_ai':cloud_ai.readiness(),'editorial_flags':[dict(r) for r in c.execute('SELECT * FROM editorial_flags ORDER BY created DESC LIMIT 30')],'macro_observations':[dict(r) for r in c.execute('SELECT * FROM macro_observations ORDER BY story DESC LIMIT 30')],'confirmed_cost_estimate':c.execute("SELECT COALESCE(SUM(cost),0) FROM attempts WHERE substr(at,1,7)=? AND result='published'",(month,)).fetchone()[0],'detected_today':detected_today,'fomc_dates':[dict(r) for r in c.execute('SELECT * FROM fomc_dates WHERE day>=? ORDER BY day',(now().astimezone(ZoneInfo('America/New_York')).date().isoformat(),))],'counts':counts,'provider_meta':[{'id':k,'name':v[0],'key_configured':not v[1] or bool(os.getenv(v[1],'').strip()),'watch':cfg['market_watch'].get(k,DEFAULT_WATCH[k])} for k,v in PROVIDERS.items()],'provider_health':[dict(r) for r in c.execute('SELECT * FROM provider_health')],'quotes':[dict(r) for r in c.execute('SELECT * FROM market_quotes ORDER BY provider,symbol')],'alerts':[dict(r) for r in c.execute('SELECT * FROM market_alerts ORDER BY id DESC LIMIT 30')],'credential_fields':dict(zip(KEYS,[bool(x.strip()) for x in credentials()])),'today':today,'cost':cost,'config':cfg,'armed':engine.armed,'running':engine.running,'credentials':all(credentials()),'database':'PostgreSQL' if store.postgres is not None else 'SQLite','hosted':bool(HOSTED_ORIGIN),'ollama_configured':bool(OLLAMA_URL),'sources':[dict(r) for r in c.execute('SELECT id,enabled,last,error FROM sources')],'source_meta':[{'id':s[0],'name':s[1],'category':s[3],'provenance':au.ORIGINS.get(s[0],(None,None))[0]} for s in SOURCES],'date_calendar':[dict(r) for r in c.execute('SELECT * FROM calendar WHERE LENGTH(time)=10 AND time>=? ORDER BY time LIMIT 100',(now().date().isoformat(),))],'calendar':[dict(r) for r in c.execute('SELECT * FROM calendar WHERE LENGTH(time)>10 AND time>=? ORDER BY time LIMIT 100',(stamp(),))],'markets':[dict(r) for r in c.execute('SELECT * FROM market')],'logs':[dict(r) for r in c.execute('SELECT * FROM logs ORDER BY id DESC LIMIT 100')]}
+        return {'version':__version__,'weekly_jobs':weekly.list_jobs(store,summary=True),'weekly_schedule':weekly.next_slots(now()),'weekly_market_options':list(weekly.MARKETS),'cloud_ai':cloud_ai.readiness(),'editorial_flags':[dict(r) for r in c.execute('SELECT * FROM editorial_flags ORDER BY created DESC LIMIT 30')],'macro_observations':[dict(r) for r in c.execute('SELECT * FROM macro_observations ORDER BY story DESC LIMIT 30')],'confirmed_cost_estimate':weekly.used(c,confirmed=True),'detected_today':detected_today,'fomc_dates':[dict(r) for r in c.execute('SELECT * FROM fomc_dates WHERE day>=? ORDER BY day',(now().astimezone(ZoneInfo('America/New_York')).date().isoformat(),))],'counts':counts,'provider_meta':[{'id':k,'name':v[0],'key_configured':not v[1] or bool(os.getenv(v[1],'').strip()),'watch':cfg['market_watch'].get(k,DEFAULT_WATCH[k])} for k,v in PROVIDERS.items()],'provider_health':[dict(r) for r in c.execute('SELECT * FROM provider_health')],'quotes':[dict(r) for r in c.execute('SELECT * FROM market_quotes ORDER BY provider,symbol')],'alerts':[dict(r) for r in c.execute('SELECT * FROM market_alerts ORDER BY id DESC LIMIT 30')],'credential_fields':dict(zip(KEYS,[bool(x.strip()) for x in credentials()])),'today':today,'cost':cost,'config':cfg,'armed':engine.armed,'running':engine.running,'credentials':engine.x_ready(),'x_account':engine.xaccount.status() if engine.oauth_mode() else {'mode':'legacy','ready':all(credentials())},'ai_usage':ai_summary(c),'database':'PostgreSQL' if store.postgres is not None else 'SQLite','hosted':bool(HOSTED_ORIGIN),'ollama_configured':bool(OLLAMA_URL),'sources':[dict(r) for r in c.execute('SELECT id,enabled,last,error FROM sources')],'source_meta':[{'id':s[0],'name':s[1],'category':s[3],'provenance':au.ORIGINS.get(s[0],(None,None))[0]} for s in SOURCES],'date_calendar':[dict(r) for r in c.execute('SELECT * FROM calendar WHERE LENGTH(time)=10 AND time>=? ORDER BY time LIMIT 100',(now().date().isoformat(),))],'calendar':[dict(r) for r in c.execute('SELECT * FROM calendar WHERE LENGTH(time)>10 AND time>=? ORDER BY time LIMIT 100',(stamp(),))],'markets':[dict(r) for r in c.execute('SELECT * FROM market')],'logs':[dict(r) for r in c.execute('SELECT * FROM logs ORDER BY id DESC LIMIT 100')]}
 @app.get('/api/stories')
 def stories(status:str='all',q:str='',offset:int=0):
     with store.db() as c:
         cfg=store.config(); filters=cfg.get('source_max_age',{}); condition=''.join(' AND (source<>? OR published>=?)' for _ in filters) if status=='fresh' else ''; extra=[v for k in filters for v in (k,stamp(now()-timedelta(minutes=freshness_minutes(cfg,k))))] if status=='fresh' else []
         return [dict(r) for r in c.execute("SELECT * FROM stories WHERE (CAST(? AS TEXT)='all' OR (CAST(? AS TEXT)='fresh' AND published>=? AND status NOT IN ('stale','duplicate')) OR (CAST(? AS TEXT)='discovery' AND published IS NULL) OR status=?) AND (LOWER(title) LIKE ? OR LOWER(category) LIKE ?)"+condition+" ORDER BY CASE WHEN published IS NULL THEN 1 ELSE 0 END,CASE WHEN published IS NULL THEN score ELSE 0 END DESC,published DESC,id DESC LIMIT 100 OFFSET ?",(status,status,stamp(now()-timedelta(minutes=store.config()['max_age'])),status,status,'%'+q[:200].lower()+'%','%'+q[:200].lower()+'%',*extra,max(0,offset)))]
+@app.post('/api/x/connect')
+def x_connect(req:Request,d:dict):
+    if d.get('confirm')!='CONNECT X ACCOUNT':raise HTTPException(400,'Explicit account authorization required')
+    with engine.lock:
+        engine.armed=False
+        try:return {'url':engine.xaccount.start(req.cookies['newsx_session'],HOSTED_ORIGIN)}
+        except xauth.AuthError as e:raise HTTPException(409,str(e)) from None
+
+@app.get('/auth/x/callback')
+def x_callback(req:Request,state:str='',code:str='',error:str=''):
+    with engine.lock:
+        try:
+            if error:
+                engine.xaccount.consume(state,req.cookies.get('newsx_session',''));return RedirectResponse('/?x=denied',303)
+            engine.xaccount.finish(state,req.cookies.get('newsx_session',''),code)
+            engine.armed=False
+            store.log('INFO','X account authorized; publishing remains disarmed')
+            return RedirectResponse('/?x=connected',303)
+        except Exception:
+            store.log('WARN','X authorization failed; verify account, callback and scopes')
+            return RedirectResponse('/?x=failed',303)
+
+@app.post('/api/x/disconnect')
+def x_disconnect(d:dict):
+    if d.get('confirm')!='DISCONNECT X ACCOUNT':raise HTTPException(400,'Explicit disconnect required')
+    with engine.lock:
+        engine.armed=False
+        return {'revoked':engine.xaccount.disconnect(),'note':'Local tokens removed; account identity lock retained. Revoke app in X settings if remote revocation failed.'}
+
+@app.post('/api/x/refresh')
+def x_refresh(d:dict):
+    if d.get('confirm')!='ALLOW BILLABLE READ':raise HTTPException(400,'Explicit renewal approval required')
+    with engine.lock:
+        engine.armed=False
+        try:engine.xaccount.access(force=True);return engine.xaccount.status()
+        except xauth.AuthError as e:raise HTTPException(409,str(e)) from None
+
 @app.post('/api/x/diagnostics')
 def x_diagnostics(d:dict):
+    if engine.oauth_mode():
+        with engine.lock:
+            result=engine.xaccount.status();result['authentication']='not tested';result['write_permission']='scope granted, write not verified' if result.get('ready') else 'not verified'
+            if d.get('confirm')=='ALLOW BILLABLE READ' and result.get('ready'):
+                try:
+                    token,uid=engine.xaccount.access();actual,user,name=engine.xaccount.identity(token)
+                    if uid!=actual:engine.xaccount.mark('reconnect required');engine.armed=False;raise xauth.AuthError('Account mismatch')
+                    result['authentication']='authenticated';result['username']=user
+                except Exception:result['authentication']='failed';engine.armed=False
+            return result
     keys=credentials(); present=dict(zip(KEYS,[bool(x.strip()) for x in keys])); result={'fields':present,'authentication':'not tested','write_permission':'not verified; inspect X console'}
     if not all(present.values()):return result
     if d.get('confirm')!='ALLOW BILLABLE READ':return result
@@ -407,7 +500,9 @@ def story_related(id:int):
 @app.post('/api/settings')
 def settings(d:dict):
     with engine.lock:
-        validators={'multi_source_auto':lambda v:type(v)==bool,'ai_provider':lambda v:v in ('ollama','groq','gemini','openai'),'source_first_party':lambda v:isinstance(v,dict) and all(k in au.ORIGINS and type(x)==bool for k,x in v.items()),'source_cloud_ai':lambda v:isinstance(v,dict) and all(k in [x[0] for x in SOURCES] and type(x)==bool for k,x in v.items()),'source_max_age':lambda v:isinstance(v,dict) and all(k in [x[0] for x in SOURCES] and type(x)==int and 5<=x<=360 for k,x in v.items()),'market_watch':lambda v:isinstance(v,dict) and all(k in PROVIDERS and isinstance(a,list) and len(a)<=20 and all(isinstance(x,str) and re.fullmatch(r'[A-Za-z0-9._:/-]{1,40}',x) for x in a) for k,a in v.items()),'market_thresholds':lambda v:isinstance(v,dict) and len(v)<=200 and all(isinstance(k,str) and len(k)<=100 and type(n) in (float,int) and math.isfinite(n) and .01<=n<=1000 for k,n in v.items()),'provider_enabled':lambda v:isinstance(v,dict) and all(k in PROVIDERS and type(x)==bool for k,x in v.items()),'source_publication':lambda v:isinstance(v,dict) and all(k in [x[0] for x in SOURCES] and type(x)==bool for k,x in v.items()),'mode':lambda v:v in ('simulation','manual','automatic'),'interval':lambda v:type(v)==int and 15<=v<=3600,'max_age':lambda v:type(v)==int and 5<=v<=360,'budget':lambda v:type(v) in (int,float) and 0<=v<=100000,'price':lambda v:type(v) in (int,float) and .001<=v<=10,'importance':lambda v:type(v)==int and 0<=v<=100,'paused':lambda v:type(v)==bool,'model':lambda v:isinstance(v,str) and bool(re.fullmatch(r'[\w.:/-]{1,80}',v)),'categories':lambda v:isinstance(v,list) and all(isinstance(x,str) and x in CATEGORIES for x in v) and len(v)==len(set(v)),'ai_enabled':lambda v:type(v)==bool,'editorial_style':lambda v:isinstance(v,str) and len(v)<=1000,'market_threshold':lambda v:type(v) in (int,float) and .5<=v<=25}
+        validators={'ai_budget':lambda v:type(v) in (int,float) and math.isfinite(v) and 0<=v<=10000,'ai_input_price':lambda v:type(v) in (int,float) and math.isfinite(v) and 0<v<=10000,'ai_output_price':lambda v:type(v) in (int,float) and math.isfinite(v) and 0<v<=10000,'multi_source_auto':lambda v:type(v)==bool,'ai_provider':lambda v:v in ('ollama','groq','gemini','openai'),'source_first_party':lambda v:isinstance(v,dict) and all(k in au.ORIGINS and type(x)==bool for k,x in v.items()),'source_cloud_ai':lambda v:isinstance(v,dict) and all(k in [x[0] for x in SOURCES] and type(x)==bool for k,x in v.items()),'source_max_age':lambda v:isinstance(v,dict) and all(k in [x[0] for x in SOURCES] and type(x)==int and 5<=x<=360 for k,x in v.items()),'market_watch':lambda v:isinstance(v,dict) and all(k in PROVIDERS and isinstance(a,list) and len(a)<=20 and all(isinstance(x,str) and re.fullmatch(r'[A-Za-z0-9._:/-]{1,40}',x) for x in a) for k,a in v.items()),'market_thresholds':lambda v:isinstance(v,dict) and len(v)<=200 and all(isinstance(k,str) and len(k)<=100 and type(n) in (float,int) and math.isfinite(n) and .01<=n<=1000 for k,n in v.items()),'provider_enabled':lambda v:isinstance(v,dict) and all(k in PROVIDERS and type(x)==bool for k,x in v.items()),'source_publication':lambda v:isinstance(v,dict) and all(k in [x[0] for x in SOURCES] and type(x)==bool for k,x in v.items()),'mode':lambda v:v in ('simulation','manual','automatic'),'interval':lambda v:type(v)==int and 15<=v<=3600,'max_age':lambda v:type(v)==int and 5<=v<=360,'budget':lambda v:type(v) in (int,float) and 0<=v<=100000,'price':lambda v:type(v) in (int,float) and .001<=v<=10,'importance':lambda v:type(v)==int and 0<=v<=100,'paused':lambda v:type(v)==bool,'model':lambda v:isinstance(v,str) and bool(re.fullmatch(r'[\w.:/-]{1,80}',v)),'categories':lambda v:isinstance(v,list) and all(isinstance(x,str) and x in CATEGORIES for x in v) and len(v)==len(set(v)),'ai_enabled':lambda v:type(v)==bool,'editorial_style':lambda v:isinstance(v,str) and len(v)<=1000,'market_threshold':lambda v:type(v) in (int,float) and .5<=v<=25}
+        validators.update({k:lambda v:type(v)==bool for k in ('weekly_recap','weekly_events','weekly_auto','weekly_ai')})
+        validators.update({'weekly_format':lambda v:v in ('thread','long','manual'),'weekly_market_rights':lambda v:isinstance(v,list) and len(v)<=len(weekly.MARKETS) and all(isinstance(x,str) and x in weekly.MARKETS for x in v) and len(set(v))==len(v),'weekly_calendar_rights':lambda v:isinstance(v,list) and all(isinstance(x,str) and x in ('BLS','BEA','FOMC','FRED date only') for x in v) and len(set(v))==len(v)})
         for k,v in d.items():
             if k not in validators or not validators[k](v):raise HTTPException(400,'Invalid setting: '+k)
         for k,v in d.items():store.set(k,v)
@@ -416,11 +511,22 @@ def settings(d:dict):
     return {'ok':True}
 @app.post('/api/arm')
 def arm(d:dict):
+    if d.get('enabled') is False:engine.armed=False;return {'armed':False}
     with engine.lock:
-        if d.get('enabled') is False:engine.armed=False;return {'armed':False}
-        if d.get('confirm')!='ENABLE LIVE' or store.config()['mode']=='simulation' or store.config()['paused'] or not all(credentials()):raise HTTPException(409,'Select live mode, configure credentials, unpause, and type ENABLE LIVE')
+        if d.get('confirm')!='ENABLE LIVE' or store.config()['mode']=='simulation' or store.config()['paused'] or not engine.x_ready():raise HTTPException(409,'Select live mode, configure credentials, unpause, and type ENABLE LIVE')
         with store.db() as c:
-            if c.execute("SELECT 1 FROM stories WHERE status IN ('unknown','sending') LIMIT 1").fetchone():raise HTTPException(409,'Resolve uncertain X delivery before arming')
+            if weekly.blocked(c) or c.execute("SELECT 1 FROM stories WHERE status IN ('unknown','sending') LIMIT 1").fetchone():raise HTTPException(409,'Resolve uncertain X delivery before arming')
+            if weekly.cooldown(c) or c.execute('SELECT 1 FROM retry_state WHERE not_before>? LIMIT 1',(stamp(),)).fetchone():raise HTTPException(409,'X rate-limit cooldown still active')
+        if engine.oauth_mode():
+            if any(v[2]>time.time() for v in engine.xaccount.pending.values()):raise HTTPException(409,'Complete account authorization before arming')
+            engine.x_headers('GET',xauth.ME)
+        else:
+            try:
+                keys=credentials();r=requests.get(xauth.ME,headers={'Authorization':oauth_header('GET',xauth.ME,keys)},timeout=(5,15),allow_redirects=False);r.raise_for_status();uid=str(r.json()['data']['id'])
+                if not uid.isdigit() or os.getenv('X_EXPECTED_ACCOUNT_ID','').strip() not in ('',uid):raise ValueError('Invalid expected account')
+                if engine.legacy_lock and engine.legacy_lock[0]!=uid:raise ValueError('Account changed')
+                engine.legacy_lock=(uid,hashlib.sha256(json.dumps(keys).encode()).hexdigest())
+            except Exception:raise HTTPException(409,'Legacy account identity could not be verified') from None
         engine.armed=True; engine.wake.set();store.log('WARN','Operator armed live publishing');return {'armed':True}
 @app.post('/api/scan')
 def scan():
@@ -483,7 +589,8 @@ def cloud_draft(id:int,d:dict):
         if time.monotonic()<engine.ai_next:raise HTTPException(429,'Cloud draft cooldown')
         engine.ai_next=time.monotonic()+15
         store.log('INFO','Operator requested '+provider+' draft for story '+str(id))
-        try:return {'headline':cloud_ai.draft(r,cfg,OLLAMA_URL,publishable_headline)}
+        try:return {'headline':cloud_ai.metered_draft(store,r,cfg,OLLAMA_URL,publishable_headline,stamp,ai_summary)}
+        except cloud_ai.BudgetError as e:raise HTTPException(409,str(e)) from None
         except Exception:raise HTTPException(502,'Cloud AI unavailable or draft failed numerical validation')
     finally:engine.ai_lock.release()
 
@@ -528,19 +635,111 @@ def abandon(id:int,d:dict):
 def lookup(id:int,d:dict):
     if d.get('confirm')!='ALLOW BILLABLE READ':raise HTTPException(400,'Explicit billable read approval required')
     keys=credentials()
-    if not all(keys):raise HTTPException(409,'X credentials not configured')
+    if not engine.x_ready():raise HTTPException(409,'X credentials not configured')
     with store.db() as c:r=c.execute("SELECT * FROM stories WHERE id=? AND status='unknown'",(id,)).fetchone()
     if not r or not date(r['attempted']):raise HTTPException(409,'No unresolved delivery')
     try:
-        url='https://api.x.com/2/users/me';res=requests.get(url,headers={'Authorization':oauth_header('GET',url,keys)},timeout=(5,15),allow_redirects=False);res.raise_for_status();uid=str(res.json()['data']['id'])
+        url='https://api.x.com/2/users/me'; headers,locked=engine.x_headers('GET',url,keys);res=requests.get(url,headers=headers,timeout=(5,15),allow_redirects=False);res.raise_for_status();uid=str(res.json()['data']['id'])
+        if locked:
+            with store.db() as c: original=c.execute('SELECT uid FROM x_attempt_identity WHERE story=? ORDER BY attempt DESC LIMIT 1',(id,)).fetchone()
+            if not original or uid!=locked or uid!=original['uid']:raise ValueError('Unresolved send account mismatch or legacy send; reconcile manually')
         if not uid.isdigit():raise ValueError('invalid ID')
         start=stamp(date(r['attempted'])-timedelta(minutes=2)).replace('+00:00','Z')
         url='https://api.x.com/2/users/'+uid+'/tweets?'+urlencode({'max_results':100,'tweet.fields':'created_at','start_time':start})
-        res=requests.get(url,headers={'Authorization':oauth_header('GET',url,keys)},timeout=(5,15),allow_redirects=False);res.raise_for_status()
+        headers,_=engine.x_headers('GET',url,keys);res=requests.get(url,headers=headers,timeout=(5,15),allow_redirects=False);res.raise_for_status()
         matches=[str(x['id']) for x in res.json().get('data',[]) if x.get('text')==r['headline'] and str(x.get('id','')).isdigit() and date(x.get('created_at')) and date(x['created_at'])>=date(r['attempted'])-timedelta(minutes=2)]
         store.log('INFO','Operator X reconciliation lookup for story '+str(id))
         return {'matches':matches,'note':'Exact text matches on authenticated account; verify manually. No match is not proof of non-delivery.'}
     except Exception:raise HTTPException(502,'X lookup unavailable; do not retry uncertain send')
+
+@app.get('/api/weekly')
+def weekly_jobs():return weekly.list_jobs(store)
+@app.get('/api/weekly/{job}')
+def weekly_detail(job:str):
+    with store.db() as c:
+        r=c.execute('SELECT * FROM weekly_jobs WHERE job=?',(job,)).fetchone()
+        if not r:raise HTTPException(404,'No weekly job')
+        return {**dict(r),'attempts':[dict(x) for x in c.execute('SELECT part,at,text,uid,cost,result,xid,cooldown FROM weekly_attempts WHERE job=? ORDER BY at,part',(job,))]}
+@app.post('/api/weekly/generate')
+def weekly_generate(d:dict):
+    kind=d.get('kind'); ref=now()
+    if kind not in ('recap','events'):raise HTTPException(400,'Invalid weekly type')
+    slot=next(x for x in weekly.scheduled(ref) if x[0]==kind)
+    if ref>slot[2]+timedelta(hours=2):slot=next(x for x in weekly.scheduled(ref+timedelta(days=7)) if x[0]==kind)
+    k,job,due=slot
+    # Preview may be prepared early; never publish before due.
+    weekly.prepare(engine,k,job,due,ref,force=True)
+    return {'job':job}
+@app.post('/api/weekly/{job}/edit')
+def weekly_edit(job:str,d:dict):
+    with engine.lock,store.db() as c:
+        r=c.execute('SELECT * FROM weekly_jobs WHERE job=?',(job,)).fetchone()
+        if not r or r['status'] not in ('draft','ready') or json.loads(r['parts']):raise HTTPException(409,'Weekly draft cannot be edited')
+        body=d.get('body',''); approve=d.get('confirm')=='I VERIFIED EVERY CLAIM AND PUBLICATION RIGHT'
+        if not weekly.validate(r['kind'],body):raise HTTPException(400,'Invalid weekly format')
+        if approve and not weekly.still_valid(c,r,store.config(),now()):raise HTTPException(409,'Evidence incomplete or changed; regenerate')
+        # Human edits require attestation; automated output is limited to stored evidence.
+        c.execute('UPDATE weekly_jobs SET body=?,edited=1,approved=?,status=?,reason=?,updated=? WHERE job=?',(body,int(approve),'ready' if approve else 'draft','Operator verified edited weekly content' if approve else 'Edited; approval required',stamp(),job))
+    return {'ok':True}
+@app.post('/api/weekly/{job}/reset')
+def weekly_reset(job:str,d:dict):
+    if d.get('confirm')!='DISCARD WEEKLY EDITS':raise HTTPException(400,'Confirmation required')
+    with engine.lock,store.db() as c:
+        r=c.execute('SELECT * FROM weekly_jobs WHERE job=?',(job,)).fetchone()
+        if not r or r['status'] not in ('draft','ready') or json.loads(r['parts']):raise HTTPException(409,'Weekly job not resettable')
+        c.execute("UPDATE weekly_jobs SET edited=0,approved=0,updated=?,status='draft' WHERE job=?",('1970-01-01T00:00:00+00:00',job))
+    weekly.prepare(engine,r['kind'],job,date(r['due']),force=True);return {'ok':True}
+@app.post('/api/weekly/{job}/ai')
+def weekly_ai(job:str,d:dict):
+    if d.get('confirm')!='ALLOW BILLABLE WEEKLY AI':raise HTTPException(400,'Confirmation required')
+    return weekly.rank_ai(engine,job)
+@app.post('/api/weekly/{job}/publish')
+def weekly_publish(job:str,d:dict):
+    if d.get('confirm')!='PUBLISH WEEKLY CONTENT':raise HTTPException(400,'Confirmation required')
+    return weekly.publish(engine,job,manual=True)
+@app.post('/api/weekly/{job}/retry')
+def weekly_retry(job:str,d:dict):
+    if d.get('confirm')!='REQUEUE EXPLICIT WEEKLY 429':raise HTTPException(400,'Confirmation required')
+    with engine.lock,store.db() as c:
+        r=c.execute('SELECT * FROM weekly_jobs WHERE job=?',(job,)).fetchone()
+        if not r or r['status'] not in ('failed','partial'):raise HTTPException(409,'Weekly job not retryable')
+        a=c.execute('SELECT * FROM weekly_attempts WHERE job=? ORDER BY at DESC,part DESC LIMIT 1',(job,)).fetchone()
+        if not a or a['result']!='failed' or not a['cooldown'] or date(a['cooldown'])>now():raise HTTPException(409,'Only an explicit 429 after cooldown can be requeued')
+        if not date(r['due'])<=now()<=date(r['due'])+timedelta(hours=2):raise HTTPException(409,'Weekly window expired')
+        engine.armed=False
+        c.execute('UPDATE weekly_jobs SET status=?,reason=?,updated=? WHERE job=?',('partial' if json.loads(r['receipts']) else 'ready','Explicit 429 requeued by operator; rearm required',stamp(),job))
+        return {'ok':True}
+@app.post('/api/weekly/{job}/record-manual')
+def weekly_record_manual(job:str,d:dict):
+    with engine.lock,store.db() as c:
+        engine.armed=False
+        r=c.execute('SELECT * FROM weekly_jobs WHERE job=?',(job,)).fetchone(); xid=d.get('xid','')
+        if d.get('confirm')!='I PUBLISHED THIS WEEKLY CONTENT MANUALLY' or not isinstance(xid,str) or not re.fullmatch(r'[0-9]{1,19}',xid):raise HTTPException(400,'Confirm manually published X post ID')
+        if not r or r['status'] not in ('draft','ready') or json.loads(r['parts']) or not weekly.validate(r['kind'],r['body']):raise HTTPException(409,'Weekly job cannot be marked manually published')
+        if c.execute('SELECT 1 FROM weekly_attempts WHERE xid=?',(xid,)).fetchone() or c.execute('SELECT 1 FROM stories WHERE xid=?',(xid,)).fetchone():raise HTTPException(409,'Post ID already recorded')
+        for row in c.execute("SELECT receipts FROM weekly_jobs WHERE status='published'"):
+            if xid in json.loads(row['receipts']):raise HTTPException(409,'Post ID already recorded')
+        c.execute("UPDATE weekly_jobs SET status='published',receipts=?,reason='Operator recorded manually published content; no API charge recorded',updated=? WHERE job=?",(json.dumps([xid]),stamp(),job))
+        return {'status':'published'}
+@app.post('/api/weekly/{job}/resolve')
+def weekly_resolve(job:str,d:dict):
+    # Never retry unknown delivery. Operator can permanently abandon or record exact confirmed post.
+    with engine.lock,store.db() as c:
+        engine.armed=False
+        r=c.execute('SELECT * FROM weekly_jobs WHERE job=?',(job,)).fetchone()
+        if not r or r['status']!='unknown':raise HTTPException(409,'No unknown weekly delivery')
+        a=c.execute("SELECT * FROM weekly_attempts WHERE job=? AND result='unknown' ORDER BY at DESC LIMIT 1",(job,)).fetchone()
+        if not a:raise HTTPException(409,'Missing uncertain attempt')
+        if d.get('confirm')=='ABANDON WITHOUT RETRY':
+            c.execute("UPDATE weekly_jobs SET status='abandoned',reason='Uncertain delivery abandoned; never retry',updated=? WHERE job=?",(stamp(),job));return {'status':'abandoned'}
+        xid=d.get('xid','')
+        if d.get('confirm')!='I INSPECTED X AND CONFIRMED EXACT POST' or not isinstance(xid,str) or not re.fullmatch(r'[0-9]{1,19}',xid):raise HTTPException(400,'Confirm exact X post and ID')
+        receipts=json.loads(r['receipts']);parts=json.loads(r['parts'])
+        if a['part']!=len(receipts) or a['text']!=parts[a['part']] or xid in receipts or c.execute('SELECT 1 FROM weekly_attempts WHERE xid=?',(xid,)).fetchone() or c.execute('SELECT 1 FROM stories WHERE xid=?',(xid,)).fetchone():raise HTTPException(409,'Receipt mismatch or duplicate ID')
+        receipts.append(xid); status='published' if len(receipts)==len(parts) else 'partial'
+        c.execute("UPDATE weekly_attempts SET result='published',xid=? WHERE request_id=?",(xid,a['request_id']))
+        c.execute('UPDATE weekly_jobs SET status=?,receipts=?,reason=?,updated=? WHERE job=?',(status,json.dumps(receipts),'Operator confirmed exact X post',stamp(),job))
+        return {'status':status}
 
 def main():
     import uvicorn, webbrowser

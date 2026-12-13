@@ -71,7 +71,7 @@ class PostgreSQLTests(unittest.TestCase):
             c.execute("INSERT INTO config(k,v) VALUES ('budget','27')")
         s=Store(None,self.pg);self.assertEqual(s.config()['budget'],27)
         with s.db() as c:
-            self.assertEqual(c.execute('SELECT MAX(version) FROM newsx_schema').fetchone()[0],3)
+            self.assertEqual(c.execute('SELECT MAX(version) FROM newsx_schema').fetchone()[0],5)
             self.assertEqual(c.execute('SELECT COUNT(*) FROM market_quotes').fetchone()[0],0)
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=3) as pool:
@@ -86,4 +86,35 @@ class PostgreSQLTests(unittest.TestCase):
         with s.db() as c:
             rows=c.execute('SELECT status,evidence FROM stories ORDER BY id').fetchall()
             self.assertEqual([x['status'] for x in rows],['ready','duplicate']);self.assertTrue(rows[0]['evidence'].startswith('corroborated:'))
-            self.assertEqual(c.execute('SELECT MAX(version) FROM newsx_schema').fetchone()[0],3)
+            self.assertEqual(c.execute('SELECT MAX(version) FROM newsx_schema').fetchone()[0],5)
+
+    def test_v4_encrypted_oauth_migration(self):
+        from cryptography.fernet import Fernet
+        from newsx.xauth import Account,SCOPES
+        import time
+        s=Store(None,self.pg); self.add(s)
+        with patch.dict(os.environ,{'X_CLIENT_ID':'test-client','X_CLIENT_SECRET':'test-secret','NEWSX_TOKEN_ENCRYPTION_KEY':Fernet.generate_key().decode(),'X_EXPECTED_ACCOUNT_ID':'100'}):
+            a=Account(s);a.save({'access':'mock-access','refresh':'mock-refresh','scope':sorted(SCOPES),'expires':int(time.time()+7200)},'100','news','News')
+            self.assertEqual(Account(Store(None,self.pg)).access(),('mock-access','100'))
+            with s.db() as c:
+                self.assertEqual(c.execute('SELECT MAX(version) FROM newsx_schema').fetchone()[0],5)
+                self.assertNotIn('mock-access',c.execute('SELECT cipher FROM x_account').fetchone()[0])
+                self.assertEqual(c.execute('SELECT COUNT(*) FROM stories').fetchone()[0],1)
+
+    def test_v5_weekly_additive_persistence(self):
+        from datetime import datetime,timezone,timedelta
+        from newsx import weekly as w
+        s=Store(None,self.pg);s.set('budget',21);self.add(s)
+        due=datetime(2026,12,13,4,tzinfo=timezone.utc);job='events:2026-12-13'
+        with s.db() as c:
+            for src in ('BLS','BEA','FOMC'):w.calendar_health(c,src,due-timedelta(minutes=10))
+            c.execute('INSERT INTO calendar VALUES (?,?,?)',('BLS','2026-12-15T13:30:00+00:00','Producer Price Index'))
+        e=web.Engine(s);w.prepare(e,'events',job,due,due);e.armed=True;e.x_headers=Mock(return_value=({'Authorization':'Bearer mock'},'100'))
+        with patch.object(w,'now',return_value=due),patch.object(w.requests,'post',return_value=Mock(status_code=201,json=lambda:{'data':{'id':'987'}})):
+            self.assertEqual(w.publish(e,job,manual=True)['status'],'published')
+        s2=Store(None,self.pg);self.assertEqual(s2.config()['budget'],21)
+        with s2.db() as c:
+            self.assertEqual(c.execute('SELECT MAX(version) FROM newsx_schema').fetchone()[0],5)
+            self.assertEqual(c.execute('SELECT status FROM weekly_jobs WHERE job=?',(job,)).fetchone()[0],'published')
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM stories').fetchone()[0],1)
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM weekly_attempts').fetchone()[0],1)

@@ -11,7 +11,8 @@ from .intelligence import CATEGORIES,CATEGORY_MAP,related,conflict,publisher
 from . import autonomy as au
 
 UTC=timezone.utc
-DEFAULTS={'mode':'automatic','interval':15,'max_age':30,'budget':50.0,'price':0.015,'importance':70,'paused':False,'model':'qwen3:4b','market_threshold':3.0,'categories':CATEGORIES,'ai_enabled':True,'market_watch':{},'market_thresholds':{},'provider_enabled':{},'source_publication':{},'source_max_age':{},'multi_source_auto':False,'source_first_party':{},'source_cloud_ai':{},'ai_provider':'ollama','editorial_style':'Short, factual, hook-driven. Use JUST IN or BREAKING only for fresh material.'}
+DEFAULTS={'mode':'automatic','interval':15,'max_age':30,'budget':50.0,'price':0.015,'importance':70,'paused':False,'model':'qwen3:4b','market_threshold':3.0,'categories':CATEGORIES,'ai_enabled':True,'market_watch':{},'market_thresholds':{},'provider_enabled':{},'source_publication':{},'source_max_age':{},'multi_source_auto':False,'source_first_party':{},'source_cloud_ai':{},'ai_provider':'openai','ai_budget':5.0,'ai_input_price':0.10,'ai_output_price':0.50,'editorial_style':'Short, factual, hook-driven. Use JUST IN or BREAKING only for fresh material.'}
+DEFAULTS.update({'weekly_recap':True,'weekly_events':True,'weekly_auto':False,'weekly_format':'thread','weekly_ai':False,'weekly_market_rights':[], 'weekly_calendar_rights':['BLS','BEA','FOMC']})
 SOURCES=[
  ('fed','Federal Reserve','https://www.federalreserve.gov/feeds/press_monetary.xml','Fed',True,60),
  ('speeches','Fed speeches','https://www.federalreserve.gov/feeds/speeches.xml','Fed',True,120),
@@ -174,7 +175,9 @@ CREATE TABLE IF NOT EXISTS market_alerts(id INTEGER PRIMARY KEY,provider TEXT,sy
 CREATE INDEX IF NOT EXISTS stories_publication_idx ON stories(published DESC);''')
                 migration=(__import__('pathlib').Path(__file__).parent/'migrations'/'003_autonomy.sql').read_text()
                 c.executescript(migration.split('INSERT INTO newsx_schema')[0])
-                c.execute('PRAGMA user_version=4')
+                c.executescript((__import__('pathlib').Path(__file__).parent/'migrations'/'004_oauth_publishing.sql').read_text().split('INSERT INTO newsx_schema')[0])
+                c.executescript((__import__('pathlib').Path(__file__).parent/'migrations'/'005_weekly.sql').read_text().split('INSERT INTO newsx_schema')[0])
+                c.execute('PRAGMA user_version=6')
             for k,v in DEFAULTS.items(): c.execute('INSERT INTO config VALUES (?,?) ON CONFLICT DO NOTHING',(k,json.dumps(v)))
             for s in SOURCES: c.execute('INSERT INTO sources(id,enabled) VALUES (?,?) ON CONFLICT DO NOTHING',(s[0],0 if s[0] in ('boc','rba','sec_litigation') else 1))
             for r in c.execute("SELECT id,headline FROM stories WHERE status IN ('ready','review','stale') AND headline IS NOT NULL AND headline<>''").fetchall():
@@ -183,6 +186,8 @@ CREATE INDEX IF NOT EXISTS stories_publication_idx ON stories(published DESC);''
                     c.execute("UPDATE stories SET headline=?,approved=0,status=CASE WHEN status='ready' THEN 'review' ELSE status END WHERE id=?",(new if publishable_headline(new) else '',r['id']))
             c.execute("UPDATE stories SET status='unknown',reason='Interrupted send; reconcile manually' WHERE status='sending'")
             c.execute("UPDATE attempts SET result='unknown' WHERE result='sending'")
+            c.execute("UPDATE weekly_jobs SET status='unknown',reason='Interrupted weekly send; inspect X before resolving' WHERE status='sending'")
+            c.execute("UPDATE weekly_attempts SET result='unknown' WHERE result='sending'")
     @contextmanager
     def db(self):
         if self.postgres is not None:

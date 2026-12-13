@@ -16,7 +16,7 @@ class UpgradeTests(unittest.TestCase):
             with s.db() as c:
                 c.execute('DROP TABLE story_links');c.execute('DROP TABLE fomc_dates');c.execute("DELETE FROM config WHERE k='ai_enabled'");c.execute('PRAGMA user_version=1')
             t=Store(path);self.assertEqual(t.config()['budget'],8);self.assertEqual(t.config()['interval'],60);self.assertTrue(t.config()['ai_enabled'])
-            with t.db() as c:self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],4)
+            with t.db() as c:self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],6)
     def test_related_conflict(self):
         a='US consumer price index inflation rises 3.7 percent in November';b='US consumer price index inflation rises 3.8 percent in November'
         self.assertTrue(related(a,b));self.assertTrue(conflict(a,b));self.assertFalse(conflict(a,a))

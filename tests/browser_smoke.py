@@ -33,7 +33,12 @@ async def main():
         assert await page.get_by_text('JUST IN: Test fixture',exact=True).is_visible();assert await page.get_by_text('Temporary failure',exact=True).is_visible()
         await page.evaluate("window.fail=false;window.delay=0");await page.get_by_role('button',name='Sources',exact=True).click();await page.get_by_text('Traditional markets and official observations').wait_for()
         await page.get_by_role('button',name='Settings',exact=True).click();await page.get_by_text('Test X authentication (may incur read charge)').wait_for()
+        await page.evaluate("window.fixtureState.x_account={mode:'oauth2',ready:true,username:'testnews',name:'Test News',uid:'100',status:'connected',expires:1900000000,scopes:['tweet.write'],fields:{X_CLIENT_ID:true}}")
+        await page.evaluate('void refresh(true)');await page.get_by_text('@testnews · Test News · ID 100',exact=True).wait_for();await page.get_by_role('button',name='Connect / reconnect X').wait_for()
+        await page.evaluate(r"""() => {window.fixtureState.weekly_jobs=[{job:'events:2026-12-13',kind:'events',due:'2026-12-13T04:00:00Z',status:'ready',reason:'fixture'}];window.fixtureState.weekly_schedule=[{kind:'events',due:'2026-12-13T04:00:00Z'}];const old=window.fetch;window.fetch=async(path,opts)=>{if(path.startsWith('/api/weekly/'))return {ok:true,json:async()=>({kind:'events',due:'2026-12-13T04:00:00Z',status:'ready',reason:'fixture',body:'Key Events This Week:\n\n1. CPI - Monday\n\nWe have another eventful week ahead.',parts:'[]',evidence:'{}',attempts:[]})};return old(path,opts)}}""" )
+        await page.get_by_role('button',name='Posts',exact=True).click();await page.get_by_text('Scheduled weekly content',exact=True).wait_for()
+        await page.get_by_role('button',name='Preview / history').click();await page.locator('#editor textarea').wait_for();assert 'Key Events This Week:' in await page.locator('#editor textarea').input_value();await page.get_by_role('button',name='Close',exact=True).click()
         assert not errors,errors
-        print('PASS: Chromium retained content during slow response and HTTP 503; Sources and Settings rendered.')
+        print('PASS: Chromium retained content during slow response and HTTP 503; Sources, Settings and weekly Posts preview rendered.')
         await browser.close()
 if __name__=='__main__':asyncio.run(main())

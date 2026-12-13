@@ -28,7 +28,15 @@ def possible_conflict(a,b):
     if similarity(a,b)<.65:return False
     return signature(a)!=signature(b) or bool(re.search(r'\b(?:not|no|never|denies)\b',a,re.I))!=bool(re.search(r'\b(?:not|no|never|denies)\b',b,re.I)) or any(re.search(r'\b'+x+r'\b',a,re.I) and re.search(r'\b'+y+r'\b',b,re.I) or re.search(r'\b'+y+r'\b',a,re.I) and re.search(r'\b'+x+r'\b',b,re.I) for x,y in [('rises','falls'),('raises','lowers'),('approves','rejects'),('increases','decreases'),('wins','loses')])
 def near_duplicate(a,b):
-    return not possible_conflict(a,b) and signature(a)==signature(b) and similarity(a,b)>=.86 and SequenceMatcher(None,canonical(a),canonical(b)).ratio()>=.77
+    if possible_conflict(a,b) or signature(a)!=signature(b):return False
+    if similarity(a,b)>=.86 and SequenceMatcher(None,canonical(a),canonical(b)).ratio()>=.77:return True
+    # Narrow domain synonym normalization, not general-purpose semantic inference.
+    def aliases(t):
+        t=canonical(t)
+        for pattern,replacement in [(r'\b(?:hikes|raises)\b','raises'),(r'\b(?:cuts|lowers)\b','lowers'),(r'\b(?:acquires|purchases)\b','acquires'),(r'\b(?:jobless rate|unemployment rate)\b','unemployment rate'),(r'\b(?:basis points|bps)\b','basis points')]:t=re.sub(pattern,replacement,t)
+        return t
+    x,y=aliases(a),aliases(b)
+    return x==y and len(token_set(x))>=5
 
 def trusted_origin(source,url):
     pair=ORIGINS.get(source)

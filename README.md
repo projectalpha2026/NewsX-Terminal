@@ -1,16 +1,18 @@
-# NEWSX Terminal v0.2.4 — Autonomous News Intelligence
+# NEWSX Terminal v0.2.6 — Weekly Market Intelligence
 
-Private six-page news intelligence dashboard for one operator. Event-driven, text-only X publishing with no internal daily quota. Live publishing disarmed at startup. PostgreSQL is mandatory for hosted mode; SQLite remains for local Windows development. Kalshi excluded.
+Private six-page news intelligence terminal. Existing v0.2.4 scanning, economic intelligence, TradFi providers and conservative verification retained. No Kalshi, no internal daily post quota. Text-only BREAKING: / JUST IN: headlines. Disarmed on startup.
 
-**Read [UPGRADE_V024.md](UPGRADE_V024.md) first** for upgrade, configuration, editorial policy, new sources, cloud models, rollback, and limitations. [DEPLOY_RAILWAY.md](DEPLOY_RAILWAY.md) covers hosting. [UPGRADE_V023.md](UPGRADE_V023.md) is retained as historical reference for market provider settings.
+**Start with [UPGRADE_V026.md](UPGRADE_V026.md).** For existing OAuth2 setup, see [UPGRADE_V025.md](UPGRADE_V025.md). The [Railway guide](DEPLOY_RAILWAY.md) documents hosted deployment; earlier upgrade guides remain as historical references.
 
 ## Run
-- Windows: extract the folder and run `START_NEWSX.bat`; password-protected dashboard at http://127.0.0.1:8765. `CONFIGURE_X.bat` is optional (DPAPI credential storage); `RUN_TESTS.bat` runs tests.
-- Railway: use existing Dockerfile and `railway.json`, one NEWSX instance and private PostgreSQL service. Set `DATABASE_URL`, `NEWSX_PASSWORD`, and origin as documented. No app volume required. Never commit real credentials.
-- Test: `python -m unittest discover -s tests -v`; for PostgreSQL use a **dedicated test database** with `TEST_DATABASE_URL`. GitHub Actions provisions PostgreSQL 17. `python tests/browser_smoke.py` (Playwright + Chromium installed) and `python benchmark.py` are optional offline checks.
+- Railway: existing Dockerfile, railway.json, one worker and one replica, existing private PostgreSQL service. Add new OAuth variables; no application volume or extra service needed.
+- Windows: START_NEWSX.bat; local SQLite development; CONFIGURE_X.bat is legacy-only. OAuth2 connection requires the hosted HTTPS origin.
+- Tests: python -m unittest discover -s tests -v. Live PostgreSQL CI uses TEST_DATABASE_URL for a dedicated test database. Browser test requires Playwright + Chromium. Offline ingestion benchmark: python benchmark.py.
 
-## Release scope
-Preserves v0.2.3 UI, silent polling, market adapters, calendar and source controls. Adds narrow opt-in first-party corroboration, conservative conflict and near-duplicate matching, official macro observation and revision history, operator-entered pre-release forecasts, FOMC statement diffs, cloud draft adapters (Groq, Gemini, OpenAI), mandatory headline format, correction flags, persistent retry metadata, manual X reconciliation, supervised scanner recovery and additive PostgreSQL migration.
+## Preserved v0.2.5 functionality
+OAuth2 confidential client with S256 PKCE, session-bound one-use state, encrypted persistent tokens, account ID lock, guarded connect/disconnect, authenticated identity display, rotation recovery, Bearer posting, send identity receipts, priority queue, conservative duplicate synonyms, additional draft validation, cloud AI usage accounting and estimated budget. Existing selected AI provider remains unchanged on upgrade; OpenAI is the new default for fresh databases. Source rights and review controls remain mandatory.
 
-## Validation
-75 local tests passed; 7 PostgreSQL integration tests skipped in the development environment. Chromium smoke test passed. No live X requests, cloud AI requests, real publishing, or API charges were made. See TEST_RESULTS.txt. Docker/Railway and live provider connectivity remain unverified. General autonomous news verification and broader macro/forecast coverage remain limited; see upgrade guide for precise boundaries. Keep live publishing disarmed until staging checks pass.
+No actual X or AI requests were sent in validation. Production OAuth, PostgreSQL, Docker and Railway must pass staged tests. General AI drafts still need editorial review. See TEST_RESULTS.txt and UPGRADE_V026.md for exact limitations.
+
+## New in v0.2.6
+Saturday Weekly Market Recap and Sunday Key Events This Week at noon Asia/Manila, independent draft and auto-publish controls (auto OFF by default), verified deterministic content, optional OpenAI ranking, authorized historical market calculations, preview/edit/history, separate weekly validator, long-form mode and safe thread fallback, persistent delivery receipts, shared budget and uncertainty protection. Additive PostgreSQL migration 005. No new environment variables. See the upgrade guide for limitations and operational instructions.

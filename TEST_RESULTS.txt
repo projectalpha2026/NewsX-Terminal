@@ -25,6 +25,8 @@ test_publish_and_recovery (test_postgres.PostgreSQLTests.test_publish_and_recove
 test_rollback (test_postgres.PostgreSQLTests.test_rollback) ... skipped 'Dedicated PostgreSQL integration database not configured'
 test_schema_persistence_and_lock (test_postgres.PostgreSQLTests.test_schema_persistence_and_lock) ... skipped 'Dedicated PostgreSQL integration database not configured'
 test_v3_autonomy_migration_and_evidence (test_postgres.PostgreSQLTests.test_v3_autonomy_migration_and_evidence) ... skipped 'Dedicated PostgreSQL integration database not configured'
+test_v4_encrypted_oauth_migration (test_postgres.PostgreSQLTests.test_v4_encrypted_oauth_migration) ... skipped 'Dedicated PostgreSQL integration database not configured'
+test_v5_weekly_additive_persistence (test_postgres.PostgreSQLTests.test_v5_weekly_additive_persistence) ... skipped 'Dedicated PostgreSQL integration database not configured'
 test_mapping_and_positional_access (test_postgres.RowTests.test_mapping_and_positional_access) ... ok
 test_disarmed_on_restart_and_no_ollama (test_server.HostedTests.test_disarmed_on_restart_and_no_ollama) ... ok
 test_host_and_origin (test_server.HostedTests.test_host_and_origin) ... ok
@@ -80,10 +82,45 @@ test_bad_feed (test_v024.FormatAndAITests.test_bad_feed) ... ok
 test_emoji_and_signs (test_v024.FormatAndAITests.test_emoji_and_signs) ... ok
 test_numeric_magnitude_guard (test_v024.FormatAndAITests.test_numeric_magnitude_guard) ... ok
 test_three_cloud_provider_contracts (test_v024.FormatAndAITests.test_three_cloud_provider_contracts) ... ok
+test_budget_and_usage (test_v025.MeterTests.test_budget_and_usage) ... ok
+test_financial_synonyms (test_v025.MeterTests.test_financial_synonyms) ... ok
+test_uncertainty_guard (test_v025.MeterTests.test_uncertainty_guard) ... ok
+test_account_mismatch (test_v025.OAuthTests.test_account_mismatch) ... ok
+test_csrf_required (test_v025.OAuthTests.test_csrf_required) ... ok
+test_disconnect_retains_lock (test_v025.OAuthTests.test_disconnect_retains_lock) ... ok
+test_invalid_and_replayed_state (test_v025.OAuthTests.test_invalid_and_replayed_state) ... ok
+test_partial_oauth_does_not_fallback (test_v025.OAuthTests.test_partial_oauth_does_not_fallback) ... ok
+test_publish_bearer_and_identity_receipt (test_v025.OAuthTests.test_publish_bearer_and_identity_receipt) ... ok
+test_refresh_rotation_and_restart (test_v025.OAuthTests.test_refresh_rotation_and_restart) ... ok
+test_refresh_uncertainty_fails_closed (test_v025.OAuthTests.test_refresh_uncertainty_fails_closed) ... ok
+test_required_scope (test_v025.OAuthTests.test_required_scope) ... ok
+test_state_pkce_and_encryption (test_v025.OAuthTests.test_state_pkce_and_encryption) ... ok
+test_wrong_key_fails_closed (test_v025.OAuthTests.test_wrong_key_fails_closed) ... ok
+test_wrong_session_state (test_v025.OAuthTests.test_wrong_session_state) ... ok
+test_ai_only_reorders_verified_ids (test_v026.WeeklyTests.test_ai_only_reorders_verified_ids) ... ok
+test_auth_guard_weekly (test_v026.WeeklyTests.test_auth_guard_weekly) ... ok
+test_budget_and_wrong_account (test_v026.WeeklyTests.test_budget_and_wrong_account) ... ok
+test_calendar_changed_after_approval (test_v026.WeeklyTests.test_calendar_changed_after_approval) ... ok
+test_calendar_dynamic_chronology_and_source_health (test_v026.WeeklyTests.test_calendar_dynamic_chronology_and_source_health) ... ok
+test_crypto_candles_only_with_rights (test_v026.WeeklyTests.test_crypto_candles_only_with_rights) ... ok
+test_explicit_403_is_not_length_fallback (test_v026.WeeklyTests.test_explicit_403_is_not_length_fallback) ... ok
+test_long_fallback_and_reply_chain (test_v026.WeeklyTests.test_long_fallback_and_reply_chain) ... ok
+test_market_math_no_invention (test_v026.WeeklyTests.test_market_math_no_invention) ... ok
+test_partial_restart_no_duplicate (test_v026.WeeklyTests.test_partial_restart_no_duplicate) ... ok
+test_recap_verified_including_unpublished (test_v026.WeeklyTests.test_recap_verified_including_unpublished) ... ok
+test_recovery_window_and_manual_mode (test_v026.WeeklyTests.test_recovery_window_and_manual_mode) ... ok
+test_schedule_disarmed_and_duplicate_no_send (test_v026.WeeklyTests.test_schedule_disarmed_and_duplicate_no_send) ... ok
+test_schedule_utc_and_week (test_v026.WeeklyTests.test_schedule_utc_and_week) ... ok
+test_shared_monthly_budget_and_429 (test_v026.WeeklyTests.test_shared_monthly_budget_and_429) ... ok
+test_thread_format_and_short_news_unchanged (test_v026.WeeklyTests.test_thread_format_and_short_news_unchanged) ... ok
+test_unknown_delivery_never_falls_back_and_blocks_all (test_v026.WeeklyTests.test_unknown_delivery_never_falls_back_and_blocks_all) ... ok
 
 ----------------------------------------------------------------------
-Ran 82 tests in 2.354s
+Ran 116 tests in 4.456s
 
-OK (skipped=7)
-PASS: Chromium retained content during slow response and HTTP 503; Sources and Settings rendered.
-Offline synthetic benchmark: 300 records in 2.198s; 136.5 records/s. No network calls. Not a live latency benchmark.
+OK (skipped=9)
+PASS: Chromium retained content during slow response and HTTP 503; Sources, Settings and weekly Posts preview rendered.
+Offline synthetic benchmark: 300 records in 2.190s; 137.0 records/s. No network calls. Not a live latency benchmark.
+Offline weekly calendar render: 120 synthetic events, 100 renders in 0.247s; 2.47 ms/render. No network calls.
+
+Validation scope: 107 passed, 9 PostgreSQL integration tests skipped (no TEST_DATABASE_URL / psycopg installed). Browser uses mocked responses. Python compileall and Node syntax checks passed. No real X, AI or market requests sent. Docker and Railway not executed.

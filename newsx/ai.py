@@ -15,6 +15,11 @@ def valid_draft(text,source,publishable):
     allowed=set(signature(source))
     if any(n not in allowed for n in signature(text)):return False
     if re.search(r'\b(?:million|billion|trillion)\b',text,re.I) and any(x.lower() not in source.lower() for x in re.findall(r'\b(?:million|billion|trillion)\b',text,re.I)):return False
+    uncertainty=r'\b(?:reportedly|allegedly|unconfirmed|according to|sources say|may|could|is expected to)\b'
+    if re.search(uncertainty,source,re.I) and not re.search(uncertainty,text,re.I):return False
+    for a,b in [('raises','lowers'),('rose','fell'),('approved','rejected'),('increases','decreases')]:
+        if re.search(r'\b'+a+r'\b',source,re.I) and not re.search(r'\b'+b+r'\b',source,re.I) and re.search(r'\b'+b+r'\b',text,re.I):return False
+        if re.search(r'\b'+b+r'\b',source,re.I) and not re.search(r'\b'+a+r'\b',source,re.I) and re.search(r'\b'+a+r'\b',text,re.I):return False
     return True
 
 def draft(row,cfg,ollama,publishable,post=None):
@@ -34,3 +39,28 @@ def draft(row,cfg,ollama,publishable,post=None):
     text=text.strip().strip('"')
     if not valid_draft(text,source,publishable):raise ValueError('Draft violates format or numerical evidence')
     return text
+
+class BudgetError(RuntimeError):pass
+
+def metered_draft(store,row,cfg,ollama,publishable,stamp,summary):
+    """Reserve a conservative token ceiling before sending. Unknown usage retains reservation.
+    User-configured rates are estimates, not provider invoices or actual credit balance.
+    """
+    import uuid
+    provider=cfg['ai_provider'];model=os.environ.get(PROVIDERS[provider][1],'');rid=uuid.uuid4().hex
+    ip=cfg['ai_input_price'];op=cfg['ai_output_price'];reserve=(65536*ip+512*op)/1e6
+    with store.db() as c:
+        if summary(c)['reserved_cost']+reserve>cfg['ai_budget']+1e-9:raise BudgetError('Estimated AI budget exhausted')
+        c.execute('INSERT INTO ai_usage VALUES (?,?,?,?,?,?,?,?,?)',(rid,stamp(),provider,model,None,None,None,reserve,'pending'))
+    def post(*args,**kwargs):
+        r=requests.post(*args,**kwargs)
+        try:
+            usage=r.json().get('usage',{});i=usage.get('prompt_tokens');o=usage.get('completion_tokens')
+            if type(i)==int and type(o)==int and i>=0 and o>=0:
+                cost=(i*ip+o*op)/1e6
+                with store.db() as c:c.execute('UPDATE ai_usage SET input_tokens=?,output_tokens=?,estimated_cost=?,reserved_cost=?,status=? WHERE request_id=?',(i,o,cost,cost,'reported',rid))
+        except Exception:pass
+        return r
+    try:return draft(row,cfg,ollama,publishable,post)
+    finally:
+        with store.db() as c:c.execute("UPDATE ai_usage SET status='usage unavailable' WHERE request_id=? AND status='pending'",(rid,))

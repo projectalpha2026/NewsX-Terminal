@@ -1,3 +1,7 @@
+# NEWSX v0.2.6 — Railway deployment
+
+**Existing deployments: follow [UPGRADE_V026.md](UPGRADE_V026.md) first.** The existing OAuth setup is in [UPGRADE_V025.md](UPGRADE_V025.md). No new weekly environment variables or services. The remaining instructions below are retained v0.2.4 infrastructure guidance; OAuth 1.0a details are legacy-only and superseded by the v0.2.5 guide for new X applications.
+
 # Upgrade notice
 
 For v0.2.4 changes, new optional variables, upgrade/rollback steps, editorial policy and validation, read [UPGRADE_V024.md](UPGRADE_V024.md) first.
