@@ -8,6 +8,7 @@ import sqlite3
 from .postgres import Postgres, migrate
 
 TABLES=('config','sources','stories','calendar','fomc_dates','market','logs','story_links','attempts')
+OPTIONAL=('market_quotes','provider_health','market_alerts','editorial_flags','macro_observations','forecasts','fomc_statements','feed_fingerprints','retry_state')
 
 def transfer(source, pg):
     path=Path(source).resolve()
@@ -17,12 +18,13 @@ def transfer(source, pg):
         names={r[0] for r in old.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not set(TABLES)<=names: raise ValueError('Source is not a complete NEWSX v0.2.x database')
         migrate(pg)
+        tables=TABLES+tuple(t for t in OPTIONAL if t in names)
         with pg.db() as c:
-            for table in TABLES:
+            for table in TABLES+OPTIONAL:
                 if c.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]:
                     raise ValueError('Destination must be empty; no existing data will be overwritten')
             counts={}
-            for table in TABLES:
+            for table in tables:
                 cur=old.execute(f'SELECT * FROM {table}')
                 cols=[x[0] for x in cur.description]
                 # Column names must exactly match the target schema before constructing SQL.
@@ -33,7 +35,7 @@ def transfer(source, pg):
                 while rows:=cur.fetchmany(500):
                     c.executemany(sql,rows); n+=len(rows)
                 counts[table]=n
-            for table in ('stories','logs','attempts'):
+            for table in ('stories','logs','attempts','market_alerts'):
                 # ALTER SEQUENCE RESTART is transactional; identity names are schema-generated.
                 nxt=c.execute(f'SELECT COALESCE(MAX(id),0)+1 FROM {table}').fetchone()[0]
                 c.execute(f'ALTER TABLE {table} ALTER COLUMN id RESTART WITH {int(nxt)}')

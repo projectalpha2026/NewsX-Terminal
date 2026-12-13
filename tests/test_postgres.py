@@ -63,3 +63,27 @@ class PostgreSQLTests(unittest.TestCase):
             with s.db() as c:
                 c.execute("INSERT INTO logs(at,level,message) VALUES ('a','b','c')"); raise ValueError('rollback')
         with s.db() as c:self.assertEqual(c.execute('SELECT COUNT(*) FROM logs').fetchone()[0],0)
+    def test_additive_v2_migration_and_pool(self):
+        legacy=(Path(__file__).resolve().parents[1]/'newsx/migrations/001_initial.sql').read_text()
+        with self.pg.db() as c:
+            for statement in legacy.split(';'):
+                if statement.strip():c.execute(statement)
+            c.execute("INSERT INTO config(k,v) VALUES ('budget','27')")
+        s=Store(None,self.pg);self.assertEqual(s.config()['budget'],27)
+        with s.db() as c:
+            self.assertEqual(c.execute('SELECT MAX(version) FROM newsx_schema').fetchone()[0],3)
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM market_quotes').fetchone()[0],0)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            self.assertEqual(list(pool.map(lambda _:s.config()['budget'],range(6))),[27]*6)
+    def test_v3_autonomy_migration_and_evidence(self):
+        # Exercise the new SQL on real PostgreSQL CI, not merely SQLite.
+        s=Store(None,self.pg)
+        s.set('multi_source_auto',True);s.set('source_publication',{'ecb':True,'boe':True});s.set('source_first_party',{'ecb':True,'boe':True})
+        title='Central bank announces expansion of international payment system'
+        s.add('ecb',dict(title=title,url='https://www.ecb.europa.eu/a',summary='First-party assertion',published=stamp()))
+        s.add('boe',dict(title=title,url='https://www.bankofengland.co.uk/b',summary='Independent assertion',published=stamp()))
+        with s.db() as c:
+            rows=c.execute('SELECT status,evidence FROM stories ORDER BY id').fetchall()
+            self.assertEqual([x['status'] for x in rows],['ready','duplicate']);self.assertTrue(rows[0]['evidence'].startswith('corroborated:'))
+            self.assertEqual(c.execute('SELECT MAX(version) FROM newsx_schema').fetchone()[0],3)

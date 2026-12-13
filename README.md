@@ -1,15 +1,16 @@
-# NEWSX Terminal v0.2.2 — PostgreSQL Server Edition
+# NEWSX Terminal v0.2.4 — Autonomous News Intelligence
 
-Private six-page news intelligence dashboard for one operator. Event-driven, text-only X publishing with no internal daily quota. Live publishing is disarmed at startup. Preserve the v0.2.1 scanner, official macro release templates, source verification and review, economic calendar, crypto monitoring, local AI drafting, budget controls, and dashboard authentication.
+Private six-page news intelligence dashboard for one operator. Event-driven, text-only X publishing with no internal daily quota. Live publishing disarmed at startup. PostgreSQL is mandatory for hosted mode; SQLite remains for local Windows development. Kalshi excluded.
 
-## Railway / GitHub
-See [DEPLOY_RAILWAY.md](DEPLOY_RAILWAY.md). PostgreSQL is required for hosted mode. Deploy NEWSX and a private PostgreSQL service in the same project. Set `DATABASE_URL` and `NEWSX_PASSWORD`. No app volume needed. Database schema migration runs automatically. Backups are configured on the database service, not the app disk. One replica only.
+**Read [UPGRADE_V024.md](UPGRADE_V024.md) first** for upgrade, configuration, editorial policy, new sources, cloud models, rollback, and limitations. [DEPLOY_RAILWAY.md](DEPLOY_RAILWAY.md) covers hosting. [UPGRADE_V023.md](UPGRADE_V023.md) is retained as historical reference for market provider settings.
 
-## Local Windows development
-Extract into a new directory. Run `START_NEWSX.bat` to create the environment and start the localhost dashboard at http://127.0.0.1:8765. It uses SQLite locally, as in the previous version. `CONFIGURE_X.bat` stores Windows credentials using DPAPI; `RUN_TESTS.bat` runs tests. Do not copy credentials into GitHub. Use `python -m newsx.server` with database credentials and HTTPS origin only for hosted PostgreSQL mode.
+## Run
+- Windows: extract the folder and run `START_NEWSX.bat`; password-protected dashboard at http://127.0.0.1:8765. `CONFIGURE_X.bat` is optional (DPAPI credential storage); `RUN_TESTS.bat` runs tests.
+- Railway: use existing Dockerfile and `railway.json`, one NEWSX instance and private PostgreSQL service. Set `DATABASE_URL`, `NEWSX_PASSWORD`, and origin as documented. No app volume required. Never commit real credentials.
+- Test: `python -m unittest discover -s tests -v`; for PostgreSQL use a **dedicated test database** with `TEST_DATABASE_URL`. GitHub Actions provisions PostgreSQL 17. `python tests/browser_smoke.py` (Playwright + Chromium installed) and `python benchmark.py` are optional offline checks.
 
-## Verification
-Run `python -m unittest discover -s tests -v`. PostgreSQL integration tests require a **dedicated test database** via `TEST_DATABASE_URL`, never production. GitHub Actions provisions one automatically. This package was checked with 37 passing local tests and 5 PostgreSQL tests skipped because no PostgreSQL server/driver was available. Docker/Railway deployment and live posting have not been verified. No actual X requests or charges occurred in tests.
+## Release scope
+Preserves v0.2.3 UI, silent polling, market adapters, calendar and source controls. Adds narrow opt-in first-party corroboration, conservative conflict and near-duplicate matching, official macro observation and revision history, operator-entered pre-release forecasts, FOMC statement diffs, cloud draft adapters (Groq, Gemini, OpenAI), mandatory headline format, correction flags, persistent retry metadata, manual X reconciliation, supervised scanner recovery and additive PostgreSQL migration.
 
-## Important limitations
-General global stories still require editorial approval. The current official-release parser is deliberately narrow; it does not guarantee every release is covered. Independent general-news verification, consensus forecasts, press-conference transcription, wider traditional financial market feeds and real X engagement analytics remain unimplemented. GDELT is discovery only. Ollama is optional and must be separately reachable on Railway. Source licensing and actual network availability need verification. Estimated spending is based on configured per-post cost, not a live X credit balance. News sources retain individual polling cooldowns. Database connection loss does not auto-reconnect: restart after recovery and reconcile unknown publishing attempts.
+## Validation
+75 local tests passed; 7 PostgreSQL integration tests skipped in the development environment. Chromium smoke test passed. No live X requests, cloud AI requests, real publishing, or API charges were made. See TEST_RESULTS.txt. Docker/Railway and live provider connectivity remain unverified. General autonomous news verification and broader macro/forecast coverage remain limited; see upgrade guide for precise boundaries. Keep live publishing disarmed until staging checks pass.

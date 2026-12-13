@@ -1,4 +1,8 @@
-# NEWSX v0.2.2 — PostgreSQL on Railway
+# Upgrade notice
+
+For v0.2.4 changes, new optional variables, upgrade/rollback steps, editorial policy and validation, read [UPGRADE_V024.md](UPGRADE_V024.md) first.
+
+# NEWSX v0.2.4 — PostgreSQL on Railway
 
 ## Architecture
 One NEWSX Docker service (one replica, one worker) plus a PostgreSQL service in the same Railway project. The database service owns its persistent volume. NEWSX needs no application volume in hosted mode. PostgreSQL is mandatory for `python -m newsx.server`; there is no SQLite fallback. The Windows launcher continues to use local SQLite for development only.
@@ -10,7 +14,7 @@ Extract the ZIP. Create a private, empty GitHub repository and upload this direc
 git init -b main
 git add .
 git status --short
-git commit -m "NEWSX v0.2.2 PostgreSQL"
+git commit -m "NEWSX v0.2.4 PostgreSQL"
 git remote add origin https://github.com/YOUR_USERNAME/NEWSX-Terminal.git
 git push -u origin main
 ```
@@ -44,7 +48,7 @@ X_ACCESS_SECRET=
 The X account must grant user-context write access and have sufficient credits. Arm publishing explicitly through the dashboard after verifying the source permissions, headlines, configuration and budget. Restarts disarm live publishing. An unresolved send is marked unknown and is never retried automatically. Daily internal quota is unlimited, but source/platform limits and budget still apply.
 
 ## 3. Database migration and backup
-On startup the application applies `newsx/migrations/001_initial.sql` transactionally and records its version in `newsx_schema`. A PostgreSQL session-level advisory lock prevents two NEWSX workers from owning the same database. The same locked connection is used for all transactions; there is no automatic reconnect after connection loss. Restart the service after resolving a database outage. During deploy overlap, the new process may fail until the old one exits; stop the old process before redeploying if necessary.
+On startup the application applies `newsx/migrations/001_initial.sql` `002_market_intelligence.sql` and `003_autonomy.sql` transactionally and records its version in `newsx_schema`. A PostgreSQL session-level advisory lock prevents two NEWSX workers from owning the same database. A dedicated locked connection owns the lease; a bounded pool of up to five separate connections handles transactions. The lease never reconnects automatically. Restart the service after resolving a database outage. During deploy overlap, the new process may fail until the old one exits; stop the old process before redeploying if necessary.
 
 Enable scheduled backups on the **PostgreSQL service** and verify restoration. PostgreSQL mode does not write daily SQLite backups to app disk. Use Railway's backup functionality or `pg_dump` stored outside the app service. A volume alone is not a backup. Keep credentials out of command-line history and logs.
 
@@ -58,14 +62,14 @@ python -m newsx.import_sqlite /path/to/newsx.db --confirm-empty-target
 The importer validates v0.2.x table/column names, refuses a nonempty target, copies all records in a transaction, advances identity counters and marks interrupted sends unknown. It will not overwrite an already initialized deployment (including default config records). Never erase production data merely to make the import work. Keep the original file. Use an authorized private connection, temporary secure tunnel or Railway CLI connection as appropriate. Test on a disposable database first; the live importer integration test is provided but not executed in the development container.
 
 ## 4. Optional AI
-For hosted Ollama, deploy a separate private service with the model installed and set `NEWSX_OLLAMA_URL=http://ollama.railway.internal:11434`. A local Windows Ollama instance is not reachable automatically. Official templates and manual drafts work without it. General global news still requires editorial review.
+For hosted Ollama, deploy a separate private service with the model installed and set `NEWSX_OLLAMA_URL=http://ollama.railway.internal:11434`. A local Windows Ollama instance is not reachable automatically. Official templates and manual drafts work without it. Optional cloud drafting supports Groq, Gemini and OpenAI; see UPGRADE_V024.md. General global news remains in editorial review unless the narrow first-party matching rule is explicitly enabled and every gate passes.
 
 ## 5. Troubleshooting
 - Missing DATABASE_URL: application refuses to start rather than writing to ephemeral SQLite.
 - Connection error: verify the private service reference, database status and same project/environment.
 - Lock held: one active NEWSX instance per database; stop the old instance before retrying.
 - Invalid host/origin: match the exact HTTPS app domain.
-- Database lost during operation: publishing fails closed; inspect logs and restart after recovery, then reconcile any unknown sends before arming.
+- Database lost during operation: publishing fails closed; inspect logs and restart after recovery, then reconcile or abandon without retry any unknown sends before arming.
 - Healthcheck failure: inspect service logs; `/healthz` checks running scanner and database access. Railway's deploy healthcheck is not a continuous external monitor.
 
 ## Official references

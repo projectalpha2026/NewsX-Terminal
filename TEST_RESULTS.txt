@@ -18,11 +18,13 @@ test_stale_at_send (test_newsx.EngineTests.test_stale_at_send) ... ok
 test_success_once (test_newsx.EngineTests.test_success_once) ... ok
 test_timeout_no_retry (test_newsx.EngineTests.test_timeout_no_retry) ... ok
 test_api_auth_csrf (test_newsx.SecurityTests.test_api_auth_csrf) ... ok
+test_additive_v2_migration_and_pool (test_postgres.PostgreSQLTests.test_additive_v2_migration_and_pool) ... skipped 'Dedicated PostgreSQL integration database not configured'
 test_dashboard_and_nested_transactions (test_postgres.PostgreSQLTests.test_dashboard_and_nested_transactions) ... skipped 'Dedicated PostgreSQL integration database not configured'
 test_import_and_identity (test_postgres.PostgreSQLTests.test_import_and_identity) ... skipped 'Dedicated PostgreSQL integration database not configured'
 test_publish_and_recovery (test_postgres.PostgreSQLTests.test_publish_and_recovery) ... skipped 'Dedicated PostgreSQL integration database not configured'
 test_rollback (test_postgres.PostgreSQLTests.test_rollback) ... skipped 'Dedicated PostgreSQL integration database not configured'
 test_schema_persistence_and_lock (test_postgres.PostgreSQLTests.test_schema_persistence_and_lock) ... skipped 'Dedicated PostgreSQL integration database not configured'
+test_v3_autonomy_migration_and_evidence (test_postgres.PostgreSQLTests.test_v3_autonomy_migration_and_evidence) ... skipped 'Dedicated PostgreSQL integration database not configured'
 test_mapping_and_positional_access (test_postgres.RowTests.test_mapping_and_positional_access) ... ok
 test_disarmed_on_restart_and_no_ollama (test_server.HostedTests.test_disarmed_on_restart_and_no_ollama) ... ok
 test_host_and_origin (test_server.HostedTests.test_host_and_origin) ... ok
@@ -40,8 +42,48 @@ test_fomc_dates_only (test_v02.UpgradeTests.test_fomc_dates_only) ... ok
 test_migration (test_v02.UpgradeTests.test_migration) ... ok
 test_related_conflict (test_v02.UpgradeTests.test_related_conflict) ... ok
 test_surprise_no_forecast (test_v02.UpgradeTests.test_surprise_no_forecast) ... ok
+test_config_validation (test_v023.IntegrationTests.test_config_validation) ... ok
+test_diagnostics_requires_consent (test_v023.IntegrationTests.test_diagnostics_requires_consent) ... ok
+test_fresh_and_order (test_v023.IntegrationTests.test_fresh_and_order) ... ok
+test_legacy_headline_migration (test_v023.IntegrationTests.test_legacy_headline_migration) ... ok
+test_market_alert_dedup_and_initial_baseline (test_v023.IntegrationTests.test_market_alert_dedup_and_initial_baseline) ... ok
+test_review_freshness (test_v023.IntegrationTests.test_review_freshness) ... ok
+test_source_freshness_and_disabled_source (test_v023.IntegrationTests.test_source_freshness_and_disabled_source) ... ok
+test_unverified_discovery_cannot_block_official_release (test_v023.IntegrationTests.test_unverified_discovery_cannot_block_official_release) ... ok
+test_cache_and_failure_cooldown (test_v023.ProviderTests.test_cache_and_failure_cooldown) ... ok
+test_eia_and_nyfed_observations (test_v023.ProviderTests.test_eia_and_nyfed_observations) ... ok
+test_finnhub (test_v023.ProviderTests.test_finnhub) ... ok
+test_prefix_boundary (test_v023.ProviderTests.test_prefix_boundary) ... ok
+test_treasury_xml (test_v023.ProviderTests.test_treasury_xml) ... ok
+test_twelve_date_not_fetch_time (test_v023.ProviderTests.test_twelve_date_not_fetch_time) ... ok
+test_yields_in_bps (test_v023.ProviderTests.test_yields_in_bps) ... ok
+test_abandon_unresolved_never_retry (test_v024.ApiControlTests.test_abandon_unresolved_never_retry) ... ok
+test_cloud_rights_and_cost_consent (test_v024.ApiControlTests.test_cloud_rights_and_cost_consent) ... ok
+test_forecast_requires_attestation_and_before_release (test_v024.ApiControlTests.test_forecast_requires_attestation_and_before_release) ... ok
+test_lookup_explicit_read_and_exact_match (test_v024.ApiControlTests.test_lookup_explicit_read_and_exact_match) ... ok
+test_conflicting_numbers_hold_existing_candidate (test_v024.AutonomousTests.test_conflicting_numbers_hold_existing_candidate) ... ok
+test_credit_rejection_and_429_cooldown (test_v024.AutonomousTests.test_credit_rejection_and_429_cooldown) ... ok
+test_fomc_statement_diff (test_v024.AutonomousTests.test_fomc_statement_diff) ... ok
+test_joint_report_not_independent (test_v024.AutonomousTests.test_joint_report_not_independent) ... ok
+test_new_sources_disabled (test_v024.AutonomousTests.test_new_sources_disabled) ... ok
+test_no_automatic_without_rights (test_v024.AutonomousTests.test_no_automatic_without_rights) ... ok
+test_no_unknown_period_or_after_release_forecast (test_v024.AutonomousTests.test_no_unknown_period_or_after_release_forecast) ... ok
+test_not_independent_same_agency (test_v024.AutonomousTests.test_not_independent_same_agency) ... ok
+test_opt_in_matching_pair_and_send (test_v024.AutonomousTests.test_opt_in_matching_pair_and_send) ... ok
+test_revision_and_forecast_surprise (test_v024.AutonomousTests.test_revision_and_forecast_surprise) ... ok
+test_revoked_partner_permission_before_send (test_v024.AutonomousTests.test_revoked_partner_permission_before_send) ... ok
+test_same_timestamp_feed_change (test_v024.AutonomousTests.test_same_timestamp_feed_change) ... ok
+test_sensitive_corroboration_blocked (test_v024.AutonomousTests.test_sensitive_corroboration_blocked) ... ok
+test_spoofed_official_domain (test_v024.AutonomousTests.test_spoofed_official_domain) ... ok
+test_unknown_blocks_other_sends (test_v024.AutonomousTests.test_unknown_blocks_other_sends) ... ok
+test_bad_feed (test_v024.FormatAndAITests.test_bad_feed) ... ok
+test_emoji_and_signs (test_v024.FormatAndAITests.test_emoji_and_signs) ... ok
+test_numeric_magnitude_guard (test_v024.FormatAndAITests.test_numeric_magnitude_guard) ... ok
+test_three_cloud_provider_contracts (test_v024.FormatAndAITests.test_three_cloud_provider_contracts) ... ok
 
 ----------------------------------------------------------------------
-Ran 42 tests in 0.884s
+Ran 82 tests in 2.354s
 
-OK (skipped=5)
+OK (skipped=7)
+PASS: Chromium retained content during slow response and HTTP 503; Sources and Settings rendered.
+Offline synthetic benchmark: 300 records in 2.198s; 136.5 records/s. No network calls. Not a live latency benchmark.
