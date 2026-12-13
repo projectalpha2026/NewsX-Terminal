@@ -16,7 +16,7 @@ EVENT_OPEN='Key Events This Week:'
 EVENT_END='We have another eventful week ahead.'
 NEUTRAL="Let's see what the markets have in store for us in the week ahead. 👀"
 MARKETS={'SP500':('S&P 500','%'),'NASDAQCOM':('Nasdaq Composite','%'),'DJIA':('Dow Jones','%'),'VIXCLS':('VIX','%'),'DGS10':('U.S. 10-year Treasury yield','bps'),'DGS2':('U.S. 2-year Treasury yield','bps'),'DTWEXBGS':('Broad U.S. dollar index','%'),'DCOILWTICO':('WTI crude oil','%'),'DCOILBRENTEU':('Brent crude oil','%'),'BTC-USD':('Bitcoin','%'),'ETH-USD':('Ethereum','%')}
-KEY_EVENT=re.compile(r'consumer price|producer price|employment situation|nonfarm|gross domestic product|personal income|pce|retail sales|job openings|jolts|industrial production|unemployment|housing starts|philly fed|manufacturing|consumer sentiment|inflation expectation|pending home sales|opec|fomc|fed speaker|interest rate|jobless claims|productivity|import and export price',re.I)
+KEY_EVENT=re.compile(r'consumer price|producer price|employment situation|nonfarm|gross domestic product|personal income|pce|retail sales|retail and food services|durable goods|residential construction|job openings|jolts|industrial production|unemployment|housing starts|philly fed|manufacturing|consumer sentiment|inflation expectation|pending home sales|opec|fomc|fed speaker|interest rate|jobless claims|productivity|import and export price',re.I)
 
 # A conservative X length upper bound, including emoji and newlines.
 def weight(s):return sum(1 if ord(c)<0x1100 else 2 for c in s)

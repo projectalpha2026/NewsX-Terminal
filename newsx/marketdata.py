@@ -5,7 +5,7 @@ from .core import stamp, now, date
 from defusedxml import ElementTree as ET
 
 PROVIDERS = {'finnhub':('Finnhub','FINNHUB_API_KEY',300),'twelve':('Twelve Data','TWELVE_DATA_API_KEY',1800),'fred':('FRED','FRED_API_KEY',3600),'eia':('EIA','EIA_API_KEY',3600),'treasury':('US Treasury',None,3600),'nyfed':('New York Fed',None,3600)}
-DEFAULT_WATCH={'finnhub':['SPY','QQQ','DIA','IWM','NVDA','AAPL','MSFT','TSLA','COIN','GLD','USO','TLT'],'twelve':['EUR/USD','USD/JPY','GBP/USD','XAU/USD','XAG/USD'],'fred':['VIXCLS','DGS2','DGS10','DGS30','DTWEXBGS','DCOILWTICO','DCOILBRENTEU','SP500','NASDAQCOM','DJIA','DEXJPUS','DHHNGSP'],'eia':['PET.WCESTUS1.W','PET.RWTC.W'],'treasury':['BC_2YEAR','BC_10YEAR','BC_30YEAR'],'nyfed':['SOFR','EFFR']}
+DEFAULT_WATCH={'finnhub':['SPY','QQQ','DIA','IWM','NVDA','AAPL','MSFT','TSLA','COIN','GLD','USO','TLT','AMD','AVGO','AMZN','META','GOOGL','JPM','XOM','IBIT'],'twelve':['EUR/USD','USD/JPY','GBP/USD','XAU/USD','XAG/USD','USD/CAD','AUD/USD','USD/CHF'],'fred':['VIXCLS','DGS2','DGS10','DGS30','DTWEXBGS','DCOILWTICO','DCOILBRENTEU','SP500','NASDAQCOM','DJIA','DEXJPUS','DHHNGSP'],'eia':['PET.WCESTUS1.W','PET.RWTC.W'],'treasury':['BC_2YEAR','BC_10YEAR','BC_30YEAR'],'nyfed':['SOFR','EFFR']}
 # FRED series are observation-date data, not live quotes. Explicit units for each.
 FRED_UNITS={'DGS2':'rate %','DGS10':'rate %','DGS30':'rate %','VIXCLS':'index','DTWEXBGS':'index','DCOILWTICO':'USD/barrel','DCOILBRENTEU':'USD/barrel','SP500':'index','NASDAQCOM':'index','DJIA':'index','DEXJPUS':'JPY/USD','DHHNGSP':'USD/MMBtu'}
 

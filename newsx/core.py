@@ -12,6 +12,7 @@ from . import autonomy as au
 
 UTC=timezone.utc
 DEFAULTS={'mode':'automatic','interval':15,'max_age':30,'budget':50.0,'price':0.015,'importance':70,'paused':False,'model':'qwen3:4b','market_threshold':3.0,'categories':CATEGORIES,'ai_enabled':True,'market_watch':{},'market_thresholds':{},'provider_enabled':{},'source_publication':{},'source_max_age':{},'multi_source_auto':False,'source_first_party':{},'source_cloud_ai':{},'ai_provider':'openai','ai_budget':5.0,'ai_input_price':0.10,'ai_output_price':0.50,'editorial_style':'Short, factual, hook-driven. Use JUST IN or BREAKING only for fresh material.'}
+DEFAULTS.update({'auto_ai_drafts':False})
 DEFAULTS.update({'weekly_recap':True,'weekly_events':True,'weekly_auto':False,'weekly_format':'thread','weekly_ai':False,'weekly_market_rights':[], 'weekly_calendar_rights':['BLS','BEA','FOMC']})
 SOURCES=[
  ('fed','Federal Reserve','https://www.federalreserve.gov/feeds/press_monetary.xml','Fed',True,60),
@@ -27,6 +28,10 @@ SOURCES=[
  ('rba','Reserve Bank of Australia','https://www.rba.gov.au/rss/rss-cb-media-releases.xml','Central banks',False,180),
  ('sec_litigation','SEC litigation releases','https://www.sec.gov/rss/litigation/litreleases.htm','Corporate',False,300),
  ('finnhub_news','Finnhub market news','https://finnhub.io/api/v1/news','Markets',False,300),
+ ('fed_testimony','Federal Reserve testimony','https://www.federalreserve.gov/feeds/testimony.xml','Fed',False,180),
+ ('fed_regulation','Federal Reserve banking policy','https://www.federalreserve.gov/feeds/press_bcreg.xml','Fed',False,180),
+ ('sec_suspensions','SEC trading suspensions','https://www.sec.gov/enforcement-litigation/trading-suspensions/rss','Markets',False,300),
+ ('sec_statements','SEC statements','https://www.sec.gov/news/statements.rss','Corporate',False,300),
  ('gdelt','GDELT global discovery','https://api.gdeltproject.org/api/v2/doc/doc','Global',False,900),
 ]
 CALENDARS={'BLS':'https://www.bls.gov/schedule/news_release/bls.ics','BEA':'https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics'}
@@ -91,10 +96,14 @@ def parse_calendar(raw,source):
         k,v=fields['DTSTART']; d=None
         try:
             if v.endswith('Z'): d=datetime.strptime(v,'%Y%m%dT%H%M%SZ').replace(tzinfo=UTC)
+            elif len(v)==8 and v.isdigit():
+                day=datetime.strptime(v,'%Y%m%d').date()
+                if day>=now().astimezone(ZoneInfo('America/New_York')).date():yield {'source':source,'time':day.isoformat(),'title':fields['SUMMARY'][1].replace('\\,',',').replace('\\n',' ')}
+                continue
             elif 'T' in v:
                 tz=re.search(r'TZID=([^;]+)',k)
                 if not tz: continue
-                d=datetime.strptime(v,'%Y%m%dT%H%M%S').replace(tzinfo=ZoneInfo(tz[1]))
+                d=datetime.strptime(v,'%Y%m%dT%H%M%S').replace(tzinfo=ZoneInfo({'Eastern Standard Time':'America/New_York','Eastern Time':'America/New_York','US-Eastern':'America/New_York','(UTC-05:00) Eastern Time (US & Canada)':'America/New_York'}.get(tz[1].strip('"'),tz[1].strip('"'))))
         except (ValueError,KeyError): continue
         if d and d>now()-timedelta(hours=2):
             yield {'source':source,'time':stamp(d),'title':fields['SUMMARY'][1].replace('\\,',',').replace('\\n',' ')}
@@ -177,9 +186,10 @@ CREATE INDEX IF NOT EXISTS stories_publication_idx ON stories(published DESC);''
                 c.executescript(migration.split('INSERT INTO newsx_schema')[0])
                 c.executescript((__import__('pathlib').Path(__file__).parent/'migrations'/'004_oauth_publishing.sql').read_text().split('INSERT INTO newsx_schema')[0])
                 c.executescript((__import__('pathlib').Path(__file__).parent/'migrations'/'005_weekly.sql').read_text().split('INSERT INTO newsx_schema')[0])
-                c.execute('PRAGMA user_version=6')
+                c.executescript((__import__('pathlib').Path(__file__).parent/'migrations'/'006_intelligence.sql').read_text().split('INSERT INTO newsx_schema')[0])
+                c.execute('PRAGMA user_version=7')
             for k,v in DEFAULTS.items(): c.execute('INSERT INTO config VALUES (?,?) ON CONFLICT DO NOTHING',(k,json.dumps(v)))
-            for s in SOURCES: c.execute('INSERT INTO sources(id,enabled) VALUES (?,?) ON CONFLICT DO NOTHING',(s[0],0 if s[0] in ('boc','rba','sec_litigation') else 1))
+            for s in SOURCES: c.execute('INSERT INTO sources(id,enabled) VALUES (?,?) ON CONFLICT DO NOTHING',(s[0],0 if s[0] in ('boc','rba','sec_litigation','fed_testimony','fed_regulation','sec_suspensions','sec_statements') else 1))
             for r in c.execute("SELECT id,headline FROM stories WHERE status IN ('ready','review','stale') AND headline IS NOT NULL AND headline<>''").fetchall():
                 if not publishable_headline(r['headline']):
                     new=format_headline(r['headline'],r['headline'].startswith('BREAKING:'))
@@ -188,6 +198,8 @@ CREATE INDEX IF NOT EXISTS stories_publication_idx ON stories(published DESC);''
             c.execute("UPDATE attempts SET result='unknown' WHERE result='sending'")
             c.execute("UPDATE weekly_jobs SET status='unknown',reason='Interrupted weekly send; inspect X before resolving' WHERE status='sending'")
             c.execute("UPDATE weekly_attempts SET result='unknown' WHERE result='sending'")
+            c.execute("UPDATE diagnostics SET status='interrupted',detail='Server restarted; request check again' WHERE status IN ('queued','running')")
+            c.execute("UPDATE auto_drafts SET status='interrupted' WHERE status='pending'")
     @contextmanager
     def db(self):
         if self.postgres is not None:
@@ -225,7 +237,7 @@ CREATE INDEX IF NOT EXISTS stories_publication_idx ON stories(published DESC);''
             links=[]; flags=[]; domains={publisher(item['url'])}; discovery=source=='gdelt'
             for r in c.execute("SELECT id,title,headline,evidence,url,status FROM stories WHERE detected>? AND (status NOT IN ('stale','duplicate') OR (source='gdelt' AND published IS NULL))",(stamp(now()-timedelta(hours=24)),)):
                 if r['status']=='stale' and not discovery:continue
-                if related(title,r['title']) or au.similarity(title,r['title'])>=.65:
+                if related(title,r['title']) or au.similarity(title,r['title'])>=.65 or au.semantic_candidate(title,r['title']):
                     if discovery:domains.add(publisher(r['url']))
                     kind='possible conflict' if conflict(title,r['title']) or au.possible_conflict(title,r['title']) else 'related report'
                     links.append((r['id'],kind))

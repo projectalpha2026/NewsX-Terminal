@@ -1,3 +1,11 @@
+# NEWSX v0.2.7 — Economic & Global News Intelligence
+
+See [UPGRADE_V027.md](UPGRADE_V027.md) for the current upgrade, configuration, limitations and test instructions. Earlier guides below describe preserved functionality.
+
+# NEWSX v0.2.6.2 — Action feedback and news visibility hotfix
+
+See [HOTFIX_V0262.md](HOTFIX_V0262.md) for the new controls and upgrade steps.
+
 # NEWSX Terminal v0.2.6.1 — Dashboard Hotfix
 
 Private six-page news intelligence terminal. Existing v0.2.4 scanning, economic intelligence, TradFi providers and conservative verification retained. No Kalshi, no internal daily post quota. Text-only BREAKING: / JUST IN: headlines. Disarmed on startup.

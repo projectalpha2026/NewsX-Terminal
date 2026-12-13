@@ -1,7 +1,8 @@
-....................sssssssss.........................................................................................
-----------------------------------------------------------------------
-Ran 118 tests in 4.409s
-
-OK (skipped=9)
-Chromium smoke test: PASS (slow/failed requests, Sources, Settings, weekly preview).
-JavaScript syntax: PASS
+NEWSX v0.2.7 local validation
+python -m unittest discover -s tests -q: 131 total, 121 passed, 10 skipped (dedicated PostgreSQL unavailable).
+node --check newsx/static/app.js: passed.
+python -m compileall -q newsx: passed.
+Chromium (mocked HTTP): passed slow/error refresh, settings feedback, sources, OAuth panel, weekly preview, advanced calendar filter, diagnostic/custom-feed controls.
+Offline benchmark: 300 synthetic records in 3.508s, 85.5 records/s (not network latency; measured before final diagnostics cleanup).
+Offline weekly calendar benchmark: 120 synthetic events, 100 renders in 0.244s, 2.44 ms/render.
+No live authenticated X or OpenAI requests, no live X sends, no Docker/Railway test. Ten PostgreSQL tests await execution in CI or a dedicated test database.

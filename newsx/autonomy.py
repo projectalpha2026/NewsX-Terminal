@@ -127,3 +127,13 @@ def promote(c,new_id,cfg,stamp,now,parse_date,freshness,format_headline,publisha
         c.execute("UPDATE stories SET status='duplicate',reason='Corroboration evidence for story '+CAST(? AS TEXT) WHERE id=?",(winner['id'],other['id']))
         c.execute('INSERT INTO story_links VALUES (?,?,?) ON CONFLICT DO NOTHING',(winner['id'],other['id'],'matching first-party assertion'))
         return
+
+
+def semantic_candidate(a,b):
+    # Local domain phrase normalization for review suggestions only, not independent verification.
+    def concepts(t):
+        t=canonical(t)
+        for pat,val in [(r'\bfederal reserve\b|\bfed\b','federalreserve'),(r'\binterest rates?\b|\bpolicy rates?\b','policyrate'),(r'\b(?:hikes?|raises?|increases?)\b','raise'),(r'\b(?:cuts?|lowers?|reduces?)\b','lower'),(r'\b(?:acquires?|purchases?|buys?)\b','acquire'),(r'\b(?:jobless rate|unemployment rate)\b','unemploymentrate'),(r'\b(?:shares|stocks)\b','shares'),(r'\b(?:slumps?|plunges?|drops?|falls?)\b','fall'),(r'\b(?:surges?|jumps?|climbs?|rises?)\b','rise')]:t=re.sub(pat,val,t)
+        return token_set(t)
+    x,y=concepts(a),concepts(b)
+    return min(len(x),len(y))>=4 and len(x&y)/max(1,len(x|y))>=.80

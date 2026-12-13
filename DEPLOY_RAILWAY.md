@@ -1,3 +1,7 @@
+# v0.2.7 deployment update
+
+Follow [UPGRADE_V027.md](UPGRADE_V027.md) before the historical deployment instructions below. No new required variables. Optional `NEWSX_FEED_HOSTS` enables approved custom public feed hosts. Migration 006 is additive; back up PostgreSQL before deploying.
+
 # NEWSX v0.2.6 — Railway deployment
 
 **Existing deployments: follow [UPGRADE_V026.md](UPGRADE_V026.md) first.** The existing OAuth setup is in [UPGRADE_V025.md](UPGRADE_V025.md). No new weekly environment variables or services. The remaining instructions below are retained v0.2.4 infrastructure guidance; OAuth 1.0a details are legacy-only and superseded by the v0.2.5 guide for new X applications.

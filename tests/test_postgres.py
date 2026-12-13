@@ -26,6 +26,16 @@ class PostgreSQLTests(unittest.TestCase):
     def add(self,s,url='https://www.bls.gov/test',title='Consumer Price Index'):
         s.add('bls',dict(title=title,url=url,summary='Over the last 12 months, the all items index increased 3.7 percent.',published=stamp()))
         with s.db() as c:return c.execute('SELECT * FROM stories ORDER BY id DESC LIMIT 1').fetchone()
+    def test_v027_additive_calendar_and_diagnostics(self):
+        from newsx import upgrade
+        s=Store(None,self.pg);self.add(s)
+        with s.db() as c:
+            upgrade.replace_calendar(c,'Census',[('Census','2027-01-01','Retail sales November')])
+            upgrade.replace_calendar(c,'Census',[('Census','2027-01-02','Retail sales November')])
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM calendar_changes').fetchone()[0],1)
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM stories').fetchone()[0],1)
+        upgrade.diagnose(web.Engine(s),'database')
+        with s.db() as c:self.assertEqual(c.execute('SELECT status FROM diagnostics').fetchone()[0],'passed')
     def test_schema_persistence_and_lock(self):
         s=Store(None,self.pg); s.set('budget',12); r=self.add(s)
         self.assertEqual(r['status'],'ready')
@@ -71,7 +81,7 @@ class PostgreSQLTests(unittest.TestCase):
             c.execute("INSERT INTO config(k,v) VALUES ('budget','27')")
         s=Store(None,self.pg);self.assertEqual(s.config()['budget'],27)
         with s.db() as c:
-            self.assertEqual(c.execute('SELECT MAX(version) FROM newsx_schema').fetchone()[0],5)
+            self.assertEqual(c.execute('SELECT MAX(version) FROM newsx_schema').fetchone()[0],6)
             self.assertEqual(c.execute('SELECT COUNT(*) FROM market_quotes').fetchone()[0],0)
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=3) as pool:
@@ -86,7 +96,7 @@ class PostgreSQLTests(unittest.TestCase):
         with s.db() as c:
             rows=c.execute('SELECT status,evidence FROM stories ORDER BY id').fetchall()
             self.assertEqual([x['status'] for x in rows],['ready','duplicate']);self.assertTrue(rows[0]['evidence'].startswith('corroborated:'))
-            self.assertEqual(c.execute('SELECT MAX(version) FROM newsx_schema').fetchone()[0],5)
+            self.assertEqual(c.execute('SELECT MAX(version) FROM newsx_schema').fetchone()[0],6)
 
     def test_v4_encrypted_oauth_migration(self):
         from cryptography.fernet import Fernet
@@ -97,7 +107,7 @@ class PostgreSQLTests(unittest.TestCase):
             a=Account(s);a.save({'access':'mock-access','refresh':'mock-refresh','scope':sorted(SCOPES),'expires':int(time.time()+7200)},'100','news','News')
             self.assertEqual(Account(Store(None,self.pg)).access(),('mock-access','100'))
             with s.db() as c:
-                self.assertEqual(c.execute('SELECT MAX(version) FROM newsx_schema').fetchone()[0],5)
+                self.assertEqual(c.execute('SELECT MAX(version) FROM newsx_schema').fetchone()[0],6)
                 self.assertNotIn('mock-access',c.execute('SELECT cipher FROM x_account').fetchone()[0])
                 self.assertEqual(c.execute('SELECT COUNT(*) FROM stories').fetchone()[0],1)
 
@@ -114,7 +124,7 @@ class PostgreSQLTests(unittest.TestCase):
             self.assertEqual(w.publish(e,job,manual=True)['status'],'published')
         s2=Store(None,self.pg);self.assertEqual(s2.config()['budget'],21)
         with s2.db() as c:
-            self.assertEqual(c.execute('SELECT MAX(version) FROM newsx_schema').fetchone()[0],5)
+            self.assertEqual(c.execute('SELECT MAX(version) FROM newsx_schema').fetchone()[0],6)
             self.assertEqual(c.execute('SELECT status FROM weekly_jobs WHERE job=?',(job,)).fetchone()[0],'published')
             self.assertEqual(c.execute('SELECT COUNT(*) FROM stories').fetchone()[0],1)
             self.assertEqual(c.execute('SELECT COUNT(*) FROM weekly_attempts').fetchone()[0],1)

@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from .core import *
 from .intelligence import parse_fomc
 from . import autonomy as au, ai as cloud_ai
-from . import __version__, xauth, weekly
+from . import __version__, xauth, weekly, upgrade
 from .marketdata import Client, PROVIDERS, DEFAULT_WATCH, FRED_UNITS, unix
 
 ROOT=Path(__file__).resolve().parent.parent
@@ -51,7 +51,7 @@ def fetch(url,headers=None,params=None):
 HOSTS={'fed':{'www.federalreserve.gov'},'bls':{'www.bls.gov'},'bea':{'www.bea.gov','apps.bea.gov'}}
 class Engine:
     def __init__(self,store):
-        self.s=store; self.stop=threading.Event(); self.wake=threading.Event(); self.lock=threading.RLock(); self.armed=False; self.next={}; self.running=False; self.market_client=Client(fetch); self.ai_lock=threading.Lock(); self.ai_next=0; self.legacy_lock=None; self.xaccount=xauth.Account(store)
+        self.s=store; self.stop=threading.Event(); self.wake=threading.Event(); self.lock=threading.RLock(); self.armed=False; self.next={}; self.running=False; self.market_client=Client(fetch); self.ai_lock=threading.Lock(); self.ai_next=0; self.legacy_lock=None; self.xaccount=xauth.Account(store); self.diagnostic_requests=set(); self.calendar_lock=threading.Lock()
     def oauth_mode(self):
         return xauth.selected() or self.xaccount.row() is not None
     def x_ready(self):
@@ -144,20 +144,62 @@ class Engine:
                 raw,_=fetch(url); events=list(parse_calendar(raw.decode('utf-8-sig'),name))
                 if not events:raise ValueError('No parseable future calendar events')
                 with self.s.db() as c:
-                    c.execute('DELETE FROM calendar WHERE source=?',(name,)); c.executemany('INSERT INTO calendar VALUES (?,?,?) ON CONFLICT DO NOTHING',[(e['source'],e['time'],e['title']) for e in events])
-                    weekly.calendar_health(c,name)
+                    upgrade.replace_calendar(c,name,[(e['source'],e['time'],e['title']) for e in events])
                 self.s.log('INFO',name+' calendar refreshed: '+str(len(events)))
             except Exception as e:
-                with self.s.db() as c:c.execute('DELETE FROM weekly_calendar_health WHERE source=?',(name,))
+                with self.s.db() as c:
+                    c.execute('DELETE FROM weekly_calendar_health WHERE source=?',(name,)); upgrade.checked(c,name,type(e).__name__)
                 self.s.log('WARN',name+' calendar unavailable: '+type(e).__name__)
         try:
             raw,_=fetch('https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm'); rows=parse_fomc(raw,now())
             if not rows: raise ValueError('No recognized future meeting dates')
             with self.s.db() as c:
-                c.execute('DELETE FROM fomc_dates'); c.executemany('INSERT INTO fomc_dates VALUES (?,?)',rows); weekly.calendar_health(c,'FOMC')
+                c.execute('DELETE FROM fomc_dates'); c.executemany('INSERT INTO fomc_dates VALUES (?,?)',rows); weekly.calendar_health(c,'FOMC'); upgrade.checked(c,'FOMC',None,len(rows))
         except Exception as e:
-            with self.s.db() as c:c.execute("DELETE FROM weekly_calendar_health WHERE source='FOMC'")
+            with self.s.db() as c:
+                c.execute("DELETE FROM weekly_calendar_health WHERE source='FOMC'"); upgrade.checked(c,'FOMC',type(e).__name__)
             self.s.log('WARN','FOMC calendar unavailable: '+type(e).__name__)
+    def census_calendar(self):
+        try:
+            raw,_=fetch(upgrade.CENSUS); rows=upgrade.census_rows(raw,now())
+            # At year end include current-year archive and next-year schedule when available.
+            if now().month==12:
+                for year in (now().year,now().year+1):
+                    try:
+                        raw,_=fetch(upgrade.CENSUS.replace('listview.html',f'listview-{year}.html'));rows+=upgrade.census_rows(raw,now())
+                    except Exception:pass
+            with self.s.db() as c:upgrade.replace_calendar(c,'Census',rows)
+        except Exception as e:
+            with self.s.db() as c:
+                c.execute("DELETE FROM weekly_calendar_health WHERE source='Census'");upgrade.checked(c,'Census',type(e).__name__)
+    def boc_calendar(self):
+        try:
+            raw,_=fetch(upgrade.BOC);rows=upgrade.boc_rows(raw,now())
+            with self.s.db() as c:upgrade.replace_calendar(c,'Bank of Canada',rows)
+        except Exception as e:
+            with self.s.db() as c:
+                c.execute("DELETE FROM weekly_calendar_health WHERE source='Bank of Canada'");upgrade.checked(c,'Bank of Canada',type(e).__name__)
+    def automatic_draft(self):
+        cfg=self.s.config()
+        if not cfg.get('auto_ai_drafts') or not cfg['ai_enabled'] or cfg['ai_provider']!='openai' or not cloud_ai.readiness()['openai']:return
+        if not self.ai_lock.acquire(blocking=False):return
+        try:
+            if time.monotonic()<self.ai_next:return
+            with self.s.db() as c:
+                rows=c.execute("SELECT * FROM stories WHERE status='review' AND published>=? AND published<=? AND score>=? AND NOT EXISTS (SELECT 1 FROM auto_drafts a WHERE a.story=stories.id) ORDER BY score DESC,published DESC LIMIT 20",(stamp(now()-timedelta(minutes=cfg['max_age'])),stamp(now()+timedelta(minutes=2)),cfg['importance'])).fetchall()
+                r=next((dict(x) for x in rows if cfg.get('source_cloud_ai',{}).get(x['source']) and cfg.get('source_publication',{}).get(x['source'],x['source'] in ('fed','bls','bea')) and date(x['published'])>=now()-timedelta(minutes=freshness_minutes(cfg,x['source']))),None)
+                if not r:return
+                c.execute('INSERT INTO auto_drafts VALUES (?,?,?) ON CONFLICT DO NOTHING',(r['id'],stamp(),'pending'))
+            self.ai_next=time.monotonic()+60
+            try:
+                headline=cloud_ai.metered_draft(self.s,r,cfg,OLLAMA_URL,publishable_headline,stamp,ai_summary)
+                with self.lock,self.s.db() as c:
+                    c.execute("UPDATE stories SET headline=?,reason='AI draft: verify against original evidence before approval' WHERE id=? AND status='review' AND approved=0 AND headline=?",(headline,r['id'],r['headline']))
+                    c.execute("UPDATE auto_drafts SET status='drafted' WHERE story=?",(r['id'],))
+            except Exception as e:
+                with self.s.db() as c:c.execute('UPDATE auto_drafts SET status=? WHERE story=?',(type(e).__name__,r['id']))
+                self.s.log('WARN','Automatic draft unavailable: '+type(e).__name__)
+        finally:self.ai_lock.release()
     def markets(self):
         # Public Coinbase Exchange 24-hour stats; monitor only, manual publication until terms reviewed.
         for symbol in ('BTC-USD','ETH-USD','SOL-USD','XRP-USD'):
@@ -201,7 +243,10 @@ class Engine:
     def fred_calendar(self):
         # Official FRED release dates; no time supplied, so never manufacture a time.
         key=os.getenv('FRED_API_KEY','').strip()
-        if not key:return
+        if not key:
+            with self.s.db() as c:
+                c.execute("DELETE FROM weekly_calendar_health WHERE source='FRED date only'");upgrade.checked(c,'FRED date only','API key not configured')
+            return
         try:
             d=self.market_client.get('fred','https://api.stlouisfed.org/fred/releases/dates',{'api_key':key,'file_type':'json','include_release_dates_with_no_data':'true','realtime_start':now().date().isoformat(),'realtime_end':(now()+timedelta(days=60)).date().isoformat(),'limit':1000,'sort_order':'asc'},ttl=3600)
             rows=[]
@@ -211,8 +256,11 @@ class Engine:
                 if re.search(r'consumer price|producer price|employment situation|gross domestic product|personal income|retail|job openings|industrial production|unemployment|housing starts',name,re.I):
                     rows.append(('FRED date only',day,name))
             with self.s.db() as c:
-                c.execute("DELETE FROM calendar WHERE source='FRED date only'");c.executemany('INSERT INTO calendar VALUES (?,?,?) ON CONFLICT DO NOTHING',rows); weekly.calendar_health(c,'FRED date only')
-        except Exception:self.s.log('WARN','FRED release dates unavailable')
+                upgrade.replace_calendar(c,'FRED date only',rows)
+        except Exception as e:
+            with self.s.db() as c:
+                c.execute("DELETE FROM weekly_calendar_health WHERE source='FRED date only'");upgrade.checked(c,'FRED date only',type(e).__name__)
+            self.s.log('WARN','FRED release dates unavailable')
     def backup(self):
         if self.s.postgres is not None: return  # PostgreSQL backups are managed by the database service.
         folder=DATA/'backups'; folder.mkdir(exist_ok=True); dest=folder/(now().strftime('%Y-%m-%d')+'.db')
@@ -255,13 +303,23 @@ class Engine:
                     if not cfg['paused']:
                         with self.s.db() as c: near=c.execute('SELECT 1 FROM calendar WHERE time BETWEEN ? AND ? LIMIT 1',(stamp(now()-timedelta(minutes=10)),stamp(now()+timedelta(minutes=5)))).fetchone()
                         def submit(key,interval,fn,*args):
-                            if key not in pending and t>=self.next.get(key,0):
+                            if key not in pending and t>=self.next.get(key,0) and not (key in ('calendar','fred_calendar','census_calendar','boc_calendar') and 'diagnostic:calendar' in pending):
                                 self.next[key]=t+interval; pending[key]=(weekly_pool if key=='weekly' else pool).submit(fn,*args)
                         for src in SOURCES:
                             sid=src[0]; interval=max(src[5],cfg['interval'])
                             if near and sid in ('bls','bea'):interval=src[5]
                             submit(sid,interval,self.source,src)
+                        for custom in upgrade.custom_sources(self.s):submit(custom['id'],max(custom['interval'],cfg['interval']),upgrade.scan_custom,self,custom)
                         submit('calendar',3600,self.calendar)
+                        submit('census_calendar',3600,self.census_calendar)
+                        submit('boc_calendar',3600,self.boc_calendar)
+                        submit('auto_draft',60,self.automatic_draft)
+                        with self.lock:
+                            for service in list(self.diagnostic_requests):
+                                key='diagnostic:'+service
+                                if key not in pending and (service!='calendar' or not any(k in pending for k in ('calendar','fred_calendar','census_calendar','boc_calendar'))):
+                                    self.diagnostic_requests.remove(service)
+                                    submit(key,0,upgrade.diagnose,self,service)
                         submit('backup',3600,self.backup)
                         submit('markets',60,self.markets)
                         for provider,(_,_,seconds) in PROVIDERS.items():submit(provider,seconds,self.tradfi,provider)
@@ -296,7 +354,7 @@ class Engine:
                 if not r or r['status']!='ready' or (not auto and not r['approved']) or (auto and not r['evidence'] and not r['approved']):raise HTTPException(409,'Story not eligible for publishing')
                 dt=date(r['published']); fresh=dt and now()-timedelta(minutes=freshness_minutes(cfg,r['source']))<=dt<=now()+timedelta(minutes=2)
                 if not fresh:
-                    c.execute("UPDATE stories SET status='stale',reason='Expired before publication' WHERE id=?",(id,)); return {'status':'stale'}
+                    c.execute("UPDATE stories SET status='stale',reason='Expired before publication' WHERE id=?",(id,)); return {'status':'stale','reason':'Expired before publication'}
                 source_row=c.execute('SELECT enabled FROM sources WHERE id=?',(r['source'],)).fetchone()
                 if source_row and not source_row['enabled']:
                     c.execute("UPDATE stories SET status='review',reason='Source disabled' WHERE id=?",(id,));return {'status':'review'}
@@ -326,7 +384,7 @@ class Engine:
                 
                 for old in c.execute("SELECT headline FROM stories WHERE (status IN ('published','unknown','sending') OR (status='rejected' AND reason='Uncertain delivery abandoned; never retry')) AND attempted>?",(stamp(now()-timedelta(hours=24)),)):
                     if same(r['headline'],old['headline'] or '') or au.near_duplicate(r['headline'],old['headline'] or ''):
-                        c.execute("UPDATE stories SET status='duplicate',reason='Similar headline already sent or unresolved' WHERE id=?",(id,));return {'status':'duplicate'}
+                        c.execute("UPDATE stories SET status='duplicate',reason='Similar headline already sent or unresolved' WHERE id=?",(id,));return {'status':'duplicate','reason':'Similar headline already sent or unresolved'}
                 month=now().strftime('%Y-%m'); used=weekly.used(c)
                 if used+cfg['price']>cfg['budget']+1e-9:
                     self.armed=False;raise HTTPException(409,'Estimated monthly publishing budget exhausted')
@@ -356,7 +414,7 @@ class Engine:
                 self.armed=False
                 if code==401 and self.oauth_mode():self.xaccount.mark('reconnect required')
             self.s.log('INFO' if status=='published' else 'WARN','Story '+str(id)+' '+status)
-            return {'status':status,'xid':xid}
+            return {'status':status,'xid':xid,'reason':reason,'http_status':code}
 
 store=None; engine=None; sessions={}; password_hash=None; salt=None; login_attempts=[]; session_lock=threading.Lock()
 def setup(password,postgres=None):
@@ -438,10 +496,13 @@ def state():
         day=now().astimezone(ZoneInfo('Asia/Manila')).replace(hour=0,minute=0,second=0,microsecond=0); today=c.execute("SELECT COUNT(*) FROM stories WHERE status='published' AND sent>=?",(stamp(day),)).fetchone()[0]
         today+=c.execute("SELECT COUNT(*) FROM weekly_attempts WHERE result='published' AND at>=?",(stamp(day),)).fetchone()[0]
         detected_today=c.execute("SELECT COUNT(*) FROM stories WHERE detected>=? AND published>=? AND status NOT IN ('stale','duplicate')",(stamp(day),stamp(now()-timedelta(minutes=cfg['max_age'])))).fetchone()[0]
-        return {'version':__version__,'weekly_jobs':weekly.list_jobs(store,summary=True),'weekly_schedule':weekly.next_slots(now()),'weekly_market_options':list(weekly.MARKETS),'cloud_ai':cloud_ai.readiness(),'editorial_flags':[dict(r) for r in c.execute('SELECT * FROM editorial_flags ORDER BY created DESC LIMIT 30')],'macro_observations':[dict(r) for r in c.execute('SELECT * FROM macro_observations ORDER BY story DESC LIMIT 30')],'confirmed_cost_estimate':weekly.used(c,confirmed=True),'detected_today':detected_today,'fomc_dates':[dict(r) for r in c.execute('SELECT * FROM fomc_dates WHERE day>=? ORDER BY day',(now().astimezone(ZoneInfo('America/New_York')).date().isoformat(),))],'counts':counts,'provider_meta':[{'id':k,'name':v[0],'key_configured':not v[1] or bool(os.getenv(v[1],'').strip()),'watch':cfg['market_watch'].get(k,DEFAULT_WATCH[k])} for k,v in PROVIDERS.items()],'provider_health':[dict(r) for r in c.execute('SELECT * FROM provider_health')],'quotes':[dict(r) for r in c.execute('SELECT * FROM market_quotes ORDER BY provider,symbol')],'alerts':[dict(r) for r in c.execute('SELECT * FROM market_alerts ORDER BY id DESC LIMIT 30')],'credential_fields':dict(zip(KEYS,[bool(x.strip()) for x in credentials()])),'today':today,'cost':cost,'config':cfg,'armed':engine.armed,'running':engine.running,'credentials':engine.x_ready(),'x_account':engine.xaccount.status() if engine.oauth_mode() else {'mode':'legacy','ready':all(credentials())},'ai_usage':ai_summary(c),'database':'PostgreSQL' if store.postgres is not None else 'SQLite','hosted':bool(HOSTED_ORIGIN),'ollama_configured':bool(OLLAMA_URL),'sources':[dict(r) for r in c.execute('SELECT id,enabled,last,error FROM sources')],'source_meta':[{'id':s[0],'name':s[1],'category':s[3],'provenance':au.ORIGINS.get(s[0],(None,None))[0]} for s in SOURCES],'date_calendar':[dict(r) for r in c.execute('SELECT * FROM calendar WHERE LENGTH(time)=10 AND time>=? ORDER BY time LIMIT 100',(now().date().isoformat(),))],'calendar':[dict(r) for r in c.execute('SELECT * FROM calendar WHERE LENGTH(time)>10 AND time>=? ORDER BY time LIMIT 100',(stamp(),))],'markets':[dict(r) for r in c.execute('SELECT * FROM market')],'logs':[dict(r) for r in c.execute('SELECT * FROM logs ORDER BY id DESC LIMIT 100')]}
+        return {'version':__version__,'weekly_jobs':weekly.list_jobs(store,summary=True),'weekly_schedule':weekly.next_slots(now()),'weekly_market_options':list(weekly.MARKETS),'cloud_ai':cloud_ai.readiness(),'editorial_flags':[dict(r) for r in c.execute('SELECT * FROM editorial_flags ORDER BY created DESC LIMIT 30')],'macro_observations':upgrade.macro_rows(c),'watchdog':upgrade.watchdog_rows(c.execute('SELECT * FROM sources'),SOURCES,now()),'confirmed_cost_estimate':weekly.used(c,confirmed=True),'detected_today':detected_today,'fomc_dates':[dict(r) for r in c.execute('SELECT * FROM fomc_dates WHERE day>=? ORDER BY day',(now().astimezone(ZoneInfo('America/New_York')).date().isoformat(),))],'counts':counts,'source_activity':[dict(r) for r in c.execute("SELECT source,COUNT(*) AS records,MAX(detected) AS last_detected,MAX(published) AS last_published FROM stories WHERE detected>=? GROUP BY source",(stamp(now()-timedelta(hours=24)),))],'provider_meta':[{'id':k,'name':v[0],'key_configured':not v[1] or bool(os.getenv(v[1],'').strip()),'watch':cfg['market_watch'].get(k,DEFAULT_WATCH[k])} for k,v in PROVIDERS.items()],'provider_health':[dict(r) for r in c.execute('SELECT * FROM provider_health')],'quotes':[dict(r) for r in c.execute('SELECT * FROM market_quotes ORDER BY provider,symbol')],'alerts':[dict(r) for r in c.execute('SELECT * FROM market_alerts ORDER BY id DESC LIMIT 30')],'credential_fields':dict(zip(KEYS,[bool(x.strip()) for x in credentials()])),'today':today,'cost':cost,'config':cfg,'armed':engine.armed,'running':engine.running,'credentials':engine.x_ready(),'x_account':engine.xaccount.status() if engine.oauth_mode() else {'mode':'legacy','ready':all(credentials())},'ai_usage':ai_summary(c),'database':'PostgreSQL' if store.postgres is not None else 'SQLite','hosted':bool(HOSTED_ORIGIN),'ollama_configured':bool(OLLAMA_URL),'sources':[dict(r) for r in c.execute('SELECT id,enabled,last,error FROM sources')],'source_meta':[{'id':s[0],'name':s[1],'category':s[3],'provenance':au.ORIGINS.get(s[0],(None,None))[0]} for s in SOURCES]+[{'id':r['id'],'name':r['name'],'category':'Custom','provenance':None} for r in upgrade.custom_sources(store)],'custom_feeds':upgrade.custom_sources(store),'calendar_advanced':upgrade.calendar_view(c),'calendar_checks':[dict(r) for r in c.execute('SELECT * FROM calendar_checks ORDER BY source')],'calendar_changes':[dict(r) for r in c.execute('SELECT * FROM calendar_changes ORDER BY detected DESC LIMIT 30')],'diagnostics':[dict(r) for r in c.execute('SELECT * FROM diagnostics ORDER BY service')],'date_calendar':[dict(r) for r in c.execute('SELECT * FROM calendar WHERE LENGTH(time)=10 AND time>=? ORDER BY time LIMIT 100',(now().date().isoformat(),))],'calendar':[dict(r) for r in c.execute('SELECT * FROM calendar WHERE LENGTH(time)>10 AND time>=? ORDER BY time LIMIT 100',(stamp(),))],'markets':[dict(r) for r in c.execute('SELECT * FROM market')],'logs':[dict(r) for r in c.execute('SELECT * FROM logs ORDER BY id DESC LIMIT 100')]}
 @app.get('/api/stories')
 def stories(status:str='all',q:str='',offset:int=0):
     with store.db() as c:
+        if status=='recent':
+            cutoff=stamp(now()-timedelta(hours=24)); future=stamp(now()+timedelta(minutes=2)); term='%'+q[:200].lower()+'%'
+            return [dict(r) for r in c.execute("SELECT * FROM stories WHERE ((published>=? AND published<=?) OR (source='gdelt' AND published IS NULL AND detected>=?)) AND status NOT IN ('duplicate','rejected') AND (LOWER(title) LIKE ? OR LOWER(category) LIKE ?) ORDER BY COALESCE(published,detected) DESC,id DESC LIMIT 100 OFFSET ?",(cutoff,future,cutoff,term,term,max(0,offset)))]
         cfg=store.config(); filters=cfg.get('source_max_age',{}); condition=''.join(' AND (source<>? OR published>=?)' for _ in filters) if status=='fresh' else ''; extra=[v for k in filters for v in (k,stamp(now()-timedelta(minutes=freshness_minutes(cfg,k))))] if status=='fresh' else []
         return [dict(r) for r in c.execute("SELECT * FROM stories WHERE (CAST(? AS TEXT)='all' OR (CAST(? AS TEXT)='fresh' AND published>=? AND status NOT IN ('stale','duplicate')) OR (CAST(? AS TEXT)='discovery' AND published IS NULL) OR status=?) AND (LOWER(title) LIKE ? OR LOWER(category) LIKE ?)"+condition+" ORDER BY CASE WHEN published IS NULL THEN 1 ELSE 0 END,CASE WHEN published IS NULL THEN score ELSE 0 END DESC,published DESC,id DESC LIMIT 100 OFFSET ?",(status,status,stamp(now()-timedelta(minutes=store.config()['max_age'])),status,status,'%'+q[:200].lower()+'%','%'+q[:200].lower()+'%',*extra,max(0,offset)))]
 @app.post('/api/x/connect')
@@ -508,9 +569,9 @@ def story_related(id:int):
 @app.post('/api/settings')
 def settings(d:dict):
     with engine.lock:
-        validators={'ai_budget':lambda v:type(v) in (int,float) and math.isfinite(v) and 0<=v<=10000,'ai_input_price':lambda v:type(v) in (int,float) and math.isfinite(v) and 0<v<=10000,'ai_output_price':lambda v:type(v) in (int,float) and math.isfinite(v) and 0<v<=10000,'multi_source_auto':lambda v:type(v)==bool,'ai_provider':lambda v:v in ('ollama','groq','gemini','openai'),'source_first_party':lambda v:isinstance(v,dict) and all(k in au.ORIGINS and type(x)==bool for k,x in v.items()),'source_cloud_ai':lambda v:isinstance(v,dict) and all(k in [x[0] for x in SOURCES] and type(x)==bool for k,x in v.items()),'source_max_age':lambda v:isinstance(v,dict) and all(k in [x[0] for x in SOURCES] and type(x)==int and 5<=x<=360 for k,x in v.items()),'market_watch':lambda v:isinstance(v,dict) and all(k in PROVIDERS and isinstance(a,list) and len(a)<=20 and all(isinstance(x,str) and re.fullmatch(r'[A-Za-z0-9._:/-]{1,40}',x) for x in a) for k,a in v.items()),'market_thresholds':lambda v:isinstance(v,dict) and len(v)<=200 and all(isinstance(k,str) and len(k)<=100 and type(n) in (float,int) and math.isfinite(n) and .01<=n<=1000 for k,n in v.items()),'provider_enabled':lambda v:isinstance(v,dict) and all(k in PROVIDERS and type(x)==bool for k,x in v.items()),'source_publication':lambda v:isinstance(v,dict) and all(k in [x[0] for x in SOURCES] and type(x)==bool for k,x in v.items()),'mode':lambda v:v in ('simulation','manual','automatic'),'interval':lambda v:type(v)==int and 15<=v<=3600,'max_age':lambda v:type(v)==int and 5<=v<=360,'budget':lambda v:type(v) in (int,float) and 0<=v<=100000,'price':lambda v:type(v) in (int,float) and .001<=v<=10,'importance':lambda v:type(v)==int and 0<=v<=100,'paused':lambda v:type(v)==bool,'model':lambda v:isinstance(v,str) and bool(re.fullmatch(r'[\w.:/-]{1,80}',v)),'categories':lambda v:isinstance(v,list) and all(isinstance(x,str) and x in CATEGORIES for x in v) and len(v)==len(set(v)),'ai_enabled':lambda v:type(v)==bool,'editorial_style':lambda v:isinstance(v,str) and len(v)<=1000,'market_threshold':lambda v:type(v) in (int,float) and .5<=v<=25}
-        validators.update({k:lambda v:type(v)==bool for k in ('weekly_recap','weekly_events','weekly_auto','weekly_ai')})
-        validators.update({'weekly_format':lambda v:v in ('thread','long','manual'),'weekly_market_rights':lambda v:isinstance(v,list) and len(v)<=len(weekly.MARKETS) and all(isinstance(x,str) and x in weekly.MARKETS for x in v) and len(set(v))==len(v),'weekly_calendar_rights':lambda v:isinstance(v,list) and all(isinstance(x,str) and x in ('BLS','BEA','FOMC','FRED date only') for x in v) and len(set(v))==len(v)})
+        validators={'ai_budget':lambda v:type(v) in (int,float) and math.isfinite(v) and 0<=v<=10000,'ai_input_price':lambda v:type(v) in (int,float) and math.isfinite(v) and 0<v<=10000,'ai_output_price':lambda v:type(v) in (int,float) and math.isfinite(v) and 0<v<=10000,'multi_source_auto':lambda v:type(v)==bool,'ai_provider':lambda v:v in ('ollama','groq','gemini','openai'),'source_first_party':lambda v:isinstance(v,dict) and all(k in au.ORIGINS and type(x)==bool for k,x in v.items()),'source_cloud_ai':lambda v:isinstance(v,dict) and all(k in ([x[0] for x in SOURCES]+[r['id'] for r in upgrade.custom_sources(store)]) and type(x)==bool for k,x in v.items()),'source_max_age':lambda v:isinstance(v,dict) and all(k in ([x[0] for x in SOURCES]+[r['id'] for r in upgrade.custom_sources(store)]) and type(x)==int and 5<=x<=360 for k,x in v.items()),'market_watch':lambda v:isinstance(v,dict) and all(k in PROVIDERS and isinstance(a,list) and len(a)<=20 and all(isinstance(x,str) and re.fullmatch(r'[A-Za-z0-9._:/-]{1,40}',x) for x in a) for k,a in v.items()),'market_thresholds':lambda v:isinstance(v,dict) and len(v)<=200 and all(isinstance(k,str) and len(k)<=100 and type(n) in (float,int) and math.isfinite(n) and .01<=n<=1000 for k,n in v.items()),'provider_enabled':lambda v:isinstance(v,dict) and all(k in PROVIDERS and type(x)==bool for k,x in v.items()),'source_publication':lambda v:isinstance(v,dict) and all(k in ([x[0] for x in SOURCES]+[r['id'] for r in upgrade.custom_sources(store)]) and type(x)==bool for k,x in v.items()),'mode':lambda v:v in ('simulation','manual','automatic'),'interval':lambda v:type(v)==int and 15<=v<=3600,'max_age':lambda v:type(v)==int and 5<=v<=360,'budget':lambda v:type(v) in (int,float) and 0<=v<=100000,'price':lambda v:type(v) in (int,float) and .001<=v<=10,'importance':lambda v:type(v)==int and 0<=v<=100,'paused':lambda v:type(v)==bool,'model':lambda v:isinstance(v,str) and bool(re.fullmatch(r'[\w.:/-]{1,80}',v)),'categories':lambda v:isinstance(v,list) and all(isinstance(x,str) and x in CATEGORIES for x in v) and len(v)==len(set(v)),'ai_enabled':lambda v:type(v)==bool,'editorial_style':lambda v:isinstance(v,str) and len(v)<=1000,'market_threshold':lambda v:type(v) in (int,float) and .5<=v<=25}
+        validators.update({k:lambda v:type(v)==bool for k in ('weekly_recap','weekly_events','weekly_auto','weekly_ai','auto_ai_drafts')})
+        validators.update({'weekly_format':lambda v:v in ('thread','long','manual'),'weekly_market_rights':lambda v:isinstance(v,list) and len(v)<=len(weekly.MARKETS) and all(isinstance(x,str) and x in weekly.MARKETS for x in v) and len(set(v))==len(v),'weekly_calendar_rights':lambda v:isinstance(v,list) and all(isinstance(x,str) and x in ('BLS','BEA','FOMC','FRED date only','Census','Bank of Canada') for x in v) and len(set(v))==len(v)})
         for k,v in d.items():
             if k not in validators or not validators[k](v):raise HTTPException(400,'Invalid setting: '+k)
         for k,v in d.items():store.set(k,v)
@@ -542,11 +603,42 @@ def scan():
     engine.wake.set();return {'ok':True}
 @app.post('/api/source/{sid}')
 def source_toggle(sid:str,d:dict):
-    if sid not in [s[0] for s in SOURCES] or type(d.get('enabled'))!=bool:raise HTTPException(400,'Invalid source')
+    if sid not in ([s[0] for s in SOURCES]+[r['id'] for r in upgrade.custom_sources(store)]) or type(d.get('enabled'))!=bool:raise HTTPException(400,'Invalid source')
     with engine.lock,store.db() as c:
         engine.armed=False
         c.execute('UPDATE sources SET enabled=? WHERE id=?',(int(d['enabled']),sid))
     return {'ok':True}
+@app.post('/api/custom-feed')
+def custom_feed(d:dict):
+    name=d.get('name');url=d.get('url');kind=d.get('format');interval=d.get('interval',300)
+    if not isinstance(name,str) or not 1<=len(name.strip())<=80 or not isinstance(url,str) or kind not in ('xml','json') or type(interval)!=int or not 120<=interval<=86400 or d.get('confirm')!='AUTHORIZED FEED':raise HTTPException(400,'Valid feed and permission attestation required')
+    try:upgrade.allowed_url(url)
+    except ValueError as e:raise HTTPException(400,str(e)) from None
+    sid='custom_'+hashlib.sha256(url.encode()).hexdigest()[:20]
+    with engine.lock,store.db() as c:
+        if c.execute('SELECT COUNT(*) FROM custom_feeds').fetchone()[0]>=30 and not c.execute('SELECT 1 FROM custom_feeds WHERE id=?',(sid,)).fetchone():raise HTTPException(409,'Custom feed limit reached')
+        c.execute('INSERT INTO custom_feeds VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,format=excluded.format,interval=excluded.interval',(sid,name.strip(),url,kind,interval))
+        c.execute('INSERT INTO sources(id,enabled) VALUES (?,0) ON CONFLICT DO NOTHING',(sid,));engine.armed=False
+    return {'ok':True,'id':sid}
+@app.post('/api/diagnostics')
+def diagnostics(d:dict):
+    allowed=['database','x','openai','calendar',*PROVIDERS]
+    service=d.get('service')
+    if service not in ['all',*allowed] or d.get('confirm')!='ALLOW READ CHECKS':raise HTTPException(400,'Confirm read requests')
+    if store.config()['paused']:raise HTTPException(409,'Resume scanner before requesting checks')
+    with engine.lock,store.db() as c:
+        for key in (allowed if service=='all' else [service]):
+            engine.diagnostic_requests.add(key)
+            c.execute('INSERT INTO diagnostics VALUES (?,?,?,?) ON CONFLICT(service) DO UPDATE SET status=excluded.status,detail=excluded.detail,checked=excluded.checked',(key,'queued','Waiting for diagnostic worker',stamp()))
+        engine.wake.set()
+    return {'ok':True,'status':'queued'}
+@app.get('/api/story/{id}/eligibility')
+def eligibility(id:int):
+    with store.db() as c:
+        r=c.execute('SELECT * FROM stories WHERE id=?',(id,)).fetchone()
+        if not r:raise HTTPException(404,'Story not found')
+        cfg=store.config();dt=date(r['published']);fresh=bool(dt and now()-timedelta(minutes=freshness_minutes(cfg,r['source']))<=dt<=now()+timedelta(minutes=2))
+        return {'status':r['status'],'reason':r['reason'],'fresh':fresh,'valid_headline':publishable_headline(r['headline'] or ''),'rights_configured':bool(cfg['source_publication'].get(r['source'],r['source'] in ('fed','bls','bea'))),'armed':engine.armed,'approved':bool(r['approved']),'note':'Preliminary diagnostics; final publisher rechecks evidence, account, duplicate status and budget.'}
 @app.post('/api/story/{id}/review')
 def review(id:int,d:dict):
     if d.get('confirm')!='I VERIFIED THE FACTS AND PUBLICATION RIGHTS' or not publishable_headline(d.get('headline','')):raise HTTPException(400,'Valid headline and editorial attestation required')

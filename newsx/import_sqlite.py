@@ -8,7 +8,7 @@ import sqlite3
 from .postgres import Postgres, migrate
 
 TABLES=('config','sources','stories','calendar','fomc_dates','market','logs','story_links','attempts')
-OPTIONAL=('market_quotes','provider_health','market_alerts','editorial_flags','macro_observations','forecasts','fomc_statements','feed_fingerprints','retry_state')
+OPTIONAL=('market_quotes','provider_health','market_alerts','editorial_flags','macro_observations','forecasts','fomc_statements','feed_fingerprints','retry_state','calendar_checks','calendar_changes','custom_feeds','diagnostics','auto_drafts')
 
 def transfer(source, pg):
     path=Path(source).resolve()
