@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id), el=(tag,txt,cls)=>{const n=document.cre
 let csrf='',page='Overview',state=null,filter='all',query='',offset=0,busy=false,editing=false,renderSeq=0,lastSignature='';
 const pages=['Overview','Live News','Calendar','Posts','Sources','Settings'];
 const statusMap={'Live News':'fresh','Posts':'ready'};
-async function api(path,data){const opts={headers:{}};if(data!==undefined){opts.method='POST';opts.headers={'Content-Type':'application/json','X-CSRF-Token':csrf};opts.body=JSON.stringify(data)}const r=await fetch('/api/'+path,opts);const j=await r.json();if(!r.ok)throw Error(typeof j.detail==='string'?j.detail:JSON.stringify(j.detail));return j}
+async function api(path,data){const opts={headers:{}};if(data!==undefined){opts.method='POST';opts.headers={'Content-Type':'application/json','X-CSRF-Token':csrf};opts.body=JSON.stringify(data)}const r=await fetch('/api/'+path,opts);let j;try{j=await r.json()}catch{throw Error('API '+path.split('?')[0]+' returned HTTP '+r.status+' without valid JSON. Check server logs.')}if(!r.ok)throw Error(typeof j.detail==='string'?j.detail:JSON.stringify(j.detail||'HTTP '+r.status));return j}
 function notice(s=''){$('notice').textContent=s}function button(text,fn,cls=''){const b=el('button',text,cls);b.type='button';b.onclick=async()=>{try{await fn()}catch(e){notice(e.message)}};return b}
 function fmt(s){if(s&&/^\d{4}-\d{2}-\d{2}$/.test(s))return s+' (date only)';return s?new Date(s).toLocaleString('en-PH',{timeZone:'Asia/Manila',dateStyle:'medium',timeStyle:'medium'}):'—'}
 function panel(title){return add(el('section',undefined,'panel'),el('h2',title))}function metric(title,val,sub){return add(el('div',undefined,'card'),el('small',title),el('div',val,'metric'),el('small',sub||''))}

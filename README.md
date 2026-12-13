@@ -1,4 +1,4 @@
-# NEWSX Terminal v0.2.6 — Weekly Market Intelligence
+# NEWSX Terminal v0.2.6.1 — Dashboard Hotfix
 
 Private six-page news intelligence terminal. Existing v0.2.4 scanning, economic intelligence, TradFi providers and conservative verification retained. No Kalshi, no internal daily post quota. Text-only BREAKING: / JUST IN: headlines. Disarmed on startup.
 
@@ -16,3 +16,7 @@ No actual X or AI requests were sent in validation. Production OAuth, PostgreSQL
 
 ## New in v0.2.6
 Saturday Weekly Market Recap and Sunday Key Events This Week at noon Asia/Manila, independent draft and auto-publish controls (auto OFF by default), verified deterministic content, optional OpenAI ranking, authorized historical market calculations, preview/edit/history, separate weekly validator, long-form mode and safe thread fallback, persistent delivery receipts, shared budget and uncertainty protection. Additive PostgreSQL migration 005. No new environment variables. See the upgrade guide for limitations and operational instructions.
+
+
+## v0.2.6.1 hotfix
+Fixes duplicate PostgreSQL aggregate column names in the AI usage summary, and returns sanitized JSON for unexpected API errors. No new environment variables or migrations. Live publishing is disarmed at startup.

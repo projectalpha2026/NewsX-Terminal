@@ -1,4 +1,4 @@
-import os, threading, time, secrets, re, json, getpass, hashlib, hmac, sys, math
+import os, threading, time, secrets, re, json, getpass, hashlib, hmac, sys, math, logging, traceback
 from pathlib import Path
 from datetime import timedelta
 from concurrent.futures import ThreadPoolExecutor
@@ -386,7 +386,15 @@ async def guard(req:Request,call_next):
         with session_lock: sess=sessions.get(token)
         if not sess or sess[1]<time.time():return JSONResponse({'detail':'Authentication required'},401)
         if req.method not in ('GET','HEAD') and not hmac.compare_digest(req.headers.get('x-csrf-token',''),sess[0]):return JSONResponse({'detail':'Invalid CSRF token'},403)
-    response=await call_next(req); response.headers['Referrer-Policy']='no-referrer'; response.headers['Cache-Control']='no-store'; response.headers['X-Content-Type-Options']='nosniff'; response.headers['X-Frame-Options']='DENY'; response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    try:
+        response=await call_next(req)
+    except Exception as exc:
+        if not req.url.path.startswith('/api/'):raise
+        # Do not log request bodies, query strings, provider responses or exception values.
+        frame=traceback.extract_tb(exc.__traceback__)[-1]
+        logging.getLogger('uvicorn.error').error('NEWSX API failure: %s at %s:%d (%s)',type(exc).__name__,Path(frame.filename).name,frame.lineno,frame.name)
+        response=JSONResponse({'detail':'Internal server error. Check Railway deployment logs.'},500)
+    response.headers['Referrer-Policy']='no-referrer'; response.headers['Cache-Control']='no-store'; response.headers['X-Content-Type-Options']='nosniff'; response.headers['X-Frame-Options']='DENY'; response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     if HOSTED_ORIGIN:response.headers['Strict-Transport-Security']='max-age=31536000'
     return response
 @app.api_route('/healthz',methods=['GET','HEAD'])
@@ -419,8 +427,8 @@ def logout(req:Request):
     with session_lock:sessions.pop(req.cookies.get('newsx_session'),None)
     r=JSONResponse({'ok':True});r.delete_cookie('newsx_session',secure=bool(HOSTED_ORIGIN),httponly=True,samesite='strict');return r
 def ai_summary(c):
-    month=now().strftime('%Y-%m');r=c.execute('SELECT COUNT(*),COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),COALESCE(SUM(estimated_cost),0),COALESCE(SUM(reserved_cost),0) FROM ai_usage WHERE substr(at,1,7)=?',(month,)).fetchone()
-    return dict(requests=r[0],input_tokens=r[1],output_tokens=r[2],estimated_cost=r[3],reserved_cost=r[4])
+    month=now().strftime('%Y-%m');r=c.execute('SELECT COUNT(*) AS requests,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(output_tokens),0) AS output_tokens,COALESCE(SUM(estimated_cost),0) AS estimated_cost,COALESCE(SUM(reserved_cost),0) AS reserved_cost FROM ai_usage WHERE substr(at,1,7)=?',(month,)).fetchone()
+    return {k:r[k] for k in ('requests','input_tokens','output_tokens','estimated_cost','reserved_cost')}
 
 @app.get('/api/state')
 def state():
