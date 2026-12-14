@@ -1,0 +1,13 @@
+NEWSX v0.2.9 validation — local environment
+166 tests collected: 154 passed, 12 dedicated PostgreSQL integration tests skipped.
+15 new local trusted-source tests; one new dedicated PostgreSQL migration/publish test.
+No real providers called during tests; publishing and OpenAI responses mocked.
+
+Chromium: PASS — simulated slow and failed HTTP requests; existing dashboard, weekly previews, new trusted publisher controls and approval settings rendered.
+Python compileall and Node syntax check: PASS.
+
+Offline synthetic ingestion benchmark: 300 records in 5.301s; 56.6 records/s.
+Offline weekly calendar render: 120 synthetic events, 100 renders in 0.251s; 2.51 ms/render.
+Offline trusted approval benchmark: 100/100 synthetic records moved to READY in 0.520s; 192.5 approvals/s. Excludes ingestion, AI and X calls.
+These are offline measurements, not production latency or guaranteed throughput.
+Live PostgreSQL, Docker, Railway, authenticated X/OpenAI/Finnhub connections and actual publisher licensing not verified locally.
