@@ -39,7 +39,18 @@ def calendar_view(c):
     rows=[dict(r) for r in c.execute('SELECT * FROM calendar WHERE time>=? ORDER BY time LIMIT 1500',((now()-timedelta(days=1)).date().isoformat(),))]
     rows.extend(dict(source='FOMC',time=r['day'],title=r['title']) for r in c.execute('SELECT * FROM fomc_dates WHERE day>=? ORDER BY day',(now().date().isoformat(),)))
     for r in rows:r['impact']=impact(r['title']);r['country']='CA' if r['source']=='Bank of Canada' else 'US'
-    return sorted(rows,key=lambda r:r['time'])
+    return consolidate_events(rows)
+
+def consolidate_events(rows):
+    # Only drop a date-only duplicate when an explicitly timed matching release exists.
+    # Keep different timed releases and all original stored source records.
+    def key(r):
+        t=date(r['time']); day=t.astimezone(NY).date().isoformat() if t else r['time']
+        title=re.sub(r'\s+[—–-]\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+20\d{2}$','',r['title'],flags=re.I)
+        return (r.get('country','US'),day,re.sub(r'[^a-z0-9]','',title.casefold()))
+    timed={key(r) for r in rows if date(r['time'])}
+    return sorted([r for r in rows if not (r['source']=='FRED date only' and not date(r['time']) and key(r) in timed)],key=lambda r:r['time'])
+
 def allowed_url(url):
     u=urlsplit(url); hosts={x.strip().lower() for x in os.getenv('NEWSX_FEED_HOSTS','').split(',') if x.strip()}
     if u.scheme!='https' or not u.hostname or u.hostname not in hosts or u.username or u.password or u.port not in (None,443) or u.query or u.fragment or len(url)>1000:raise ValueError('HTTPS feed host must be approved in NEWSX_FEED_HOSTS; no query, credentials or fragments')

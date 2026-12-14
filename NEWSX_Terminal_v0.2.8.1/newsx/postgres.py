@@ -77,7 +77,7 @@ def migrate(pg):
     with pg.db() as c:
         c.execute('CREATE TABLE IF NOT EXISTS newsx_schema(version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP)')
         version=c.execute('SELECT COALESCE(MAX(version),0) FROM newsx_schema').fetchone()[0]
-        if version>7: raise RuntimeError('Database schema is newer than this NEWSX build')
+        if version>8: raise RuntimeError('Database schema is newer than this NEWSX build')
         if version<1:
             sql=(Path(__file__).parent/'migrations'/'001_initial.sql').read_text(encoding='utf-8')
             for statement in sql.split(';'):
@@ -109,5 +109,10 @@ def migrate(pg):
 
         if version<7:
             sql=(Path(__file__).parent/'migrations'/'007_editorial.sql').read_text(encoding='utf-8')
+            for statement in sql.split(';'):
+                if statement.strip(): c.execute(statement)
+
+        if version<8:
+            sql=(Path(__file__).parent/'migrations'/'008_freshness.sql').read_text(encoding='utf-8')
             for statement in sql.split(';'):
                 if statement.strip(): c.execute(statement)

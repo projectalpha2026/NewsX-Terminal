@@ -13,7 +13,7 @@ async def main():
         page=await browser.new_page(); errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
         import sys;sys.path.insert(0,str(ROOT));from newsx.core import DEFAULTS
         state=dict(config=DEFAULTS,counts={},detected_today=1,today=0,cost=0,armed=False,running=True,credentials=False,database='PostgreSQL',hosted=True,ollama_configured=False,sources=[],source_meta=[],calendar=[],fomc_dates=[],markets=[],logs=[],quotes=[],alerts=[],provider_meta=[],provider_health=[],credential_fields={})
-        story=dict(id=1,headline='JUST IN: Test fixture',title='Test fixture',status='review',source='test',reason='fixture',published='2026-12-13T00:00:00Z',category='Global',score=80)
+        story=dict(id=1,headline='JUST IN: Test fixture, Reuters reports.',display_headline='JUST IN: Test fixture',publisher='Reuters',title='Test fixture',status='review',source='test',reason='fixture',published='2026-12-13T00:00:00Z',category='Global',score=80)
         delay=0; fail=False; count=0
         # No network: inject deterministic fetch into a real Chromium document.
         html=(ROOT/'newsx/static/index.html').read_text()
@@ -25,6 +25,8 @@ async def main():
         await page.add_script_tag(content=(ROOT/'newsx/static/app.js').read_text())
         await page.get_by_text('JUST IN: Test fixture',exact=True).wait_for()
         assert 'V0.2.' not in await page.locator('aside').inner_text()
+        assert not await page.get_by_text('JUST IN: Test fixture, Reuters reports.',exact=True).count()
+        assert await page.locator('.tag').first.evaluate('(e)=>getComputedStyle(e).whiteSpace')=='nowrap'
         assert 'radial-gradient' in await page.locator('body').evaluate('(e)=>getComputedStyle(e).backgroundImage')
         await page.get_by_role('button',name='Live News',exact=True).click();await page.locator('select').first.select_option('breaking');await page.get_by_role('button',name='Overview',exact=True).click()
         await page.get_by_text('JUST IN: Test fixture',exact=True).wait_for()

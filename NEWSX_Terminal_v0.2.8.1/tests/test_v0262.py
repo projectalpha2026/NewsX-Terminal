@@ -16,4 +16,4 @@ class NewsVisibilityTests(unittest.TestCase):
                 self.assertEqual({x['title'] for x in web.stories('recent')},{'fresh','older','discovery'})
                 self.assertEqual([x['title'] for x in web.stories('fresh')],['fresh'])
                 self.assertEqual([x['title'] for x in web.stories('recent','older')],['older'])
-                self.assertEqual(s.config()['max_age'],30)
+                self.assertEqual(s.config()['max_age'],180)

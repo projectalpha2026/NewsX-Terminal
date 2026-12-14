@@ -53,7 +53,7 @@ class EditorialTests(unittest.TestCase):
         self.assertGreaterEqual(r['median_latency_seconds'],479)
         self.assertEqual(editorial.latency_stats([{'published':None,'detected':stamp()}],date),(0,None))
     def test_category_caps_never_widen_and_ingestion(self):
-        self.s.set('category_max_age',{'Federal Reserve':5,'Economics':60});self.s.set('source_max_age',{'bls':10})
+        self.s.set('max_age',30);self.s.set('category_max_age',{'Federal Reserve':5,'Economics':60});self.s.set('source_max_age',{'bls':10})
         cfg=self.s.config();self.assertEqual(freshness_minutes(cfg,'fed','Fed'),5);self.assertEqual(freshness_minutes(cfg,'bls','Macro'),10)
         self.assertEqual(freshness_minutes(cfg,'bea','Macro'),30)
         self.s.add('fed',dict(title='FOMC statement',url='https://www.federalreserve.gov/1',summary='',published=stamp(now()-timedelta(minutes=6))))

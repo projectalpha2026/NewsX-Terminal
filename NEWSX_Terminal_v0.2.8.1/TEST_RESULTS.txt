@@ -1,0 +1,16 @@
+NEWSX v0.2.8.1 validation — local environment
+150 tests collected: 139 passed; 11 PostgreSQL integration tests skipped. No live providers called.
+....................sssssssssss.......................................................................................................................
+----------------------------------------------------------------------
+Ran 150 tests in 8.693s
+
+OK (skipped=11)
+
+PASS: Chromium retained content during slow response and HTTP 503; Sources, Settings and weekly Posts preview rendered.
+
+Offline synthetic benchmark: 300 records in 6.796s; 44.1 records/s. No network calls. Not a live latency benchmark.
+Offline weekly calendar render: 120 synthetic events, 100 renders in 0.389s; 3.89 ms/render. No network calls.
+
+node --check newsx/static/app.js: passed
+python -m compileall -q newsx: passed
+Live Railway, PostgreSQL, Docker and authenticated API connectivity not tested.

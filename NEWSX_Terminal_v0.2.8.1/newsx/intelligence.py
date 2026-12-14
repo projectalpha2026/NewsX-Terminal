@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from bs4 import BeautifulSoup
 STOP=set('a an the in on of at to for by and as is are was were says said just breaking new report reports reportedly'.split())
 CATEGORIES=['Global News','Economics','Federal Reserve','Crypto','Stock Markets','Politics','Geopolitics','AI & Technology','Corporate News','Commodities','Trending News']
-CATEGORY_MAP={'Global':'Global News','Macro':'Economics','Fed':'Federal Reserve','Crypto':'Crypto','Markets':'Stock Markets','Politics':'Politics','Geopolitics':'Geopolitics','Technology':'AI & Technology','Corporate':'Corporate News','Commodities':'Commodities','Central banks':'Economics'}
+CATEGORY_MAP={'Global':'Global News','Macro':'Economics','Fed':'Federal Reserve','Crypto':'Crypto','Markets':'Stock Markets','Politics':'Politics','Geopolitics':'Geopolitics','Technology':'AI & Technology','Corporate':'Corporate News','Commodities':'Commodities','Central banks':'Economics','Trending':'Trending News'}
 def tokens(s):
     return set(re.findall(r'\b[a-z0-9]+\b',s.lower()))-STOP
 def numbers(s):return re.findall(r'(?<!\w)[+-]?\d[\d,]*(?:\.\d+)?',s)

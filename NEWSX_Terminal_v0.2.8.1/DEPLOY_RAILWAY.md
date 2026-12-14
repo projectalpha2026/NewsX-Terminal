@@ -1,3 +1,7 @@
+# v0.2.8.1 deployment update
+
+Follow [UPGRADE_V0281.md](UPGRADE_V0281.md) for additive migration 008 and the one-time category settings update. Keep the existing PostgreSQL database, OAuth credentials and encryption key.
+
 # v0.2.8 deployment update
 
 Follow [UPGRADE_V028.md](UPGRADE_V028.md). Additive migration 007, existing PostgreSQL and credentials, no additional required variables or services. Back up before deployment and keep one replica.

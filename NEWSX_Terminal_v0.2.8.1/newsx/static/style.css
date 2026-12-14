@@ -11,3 +11,5 @@ body{background:radial-gradient(ellipse at 95% 0%,#252525 0%,transparent 38%),ra
 @media(max-width:1000px){#app{grid-template-columns:154px minmax(0,1fr)}main{padding:16px}aside{padding:22px 12px}.wordmark{font-size:26px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:620px){#app{display:block}aside{padding:12px;height:auto;backdrop-filter:none}nav{margin:10px 0}main{padding:12px}.grid,.split,.formgrid{grid-template-columns:1fr}header{margin-bottom:12px}body{background-attachment:scroll}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+
+.tag{white-space:nowrap;overflow-wrap:normal;word-break:normal;min-width:max-content}td:has(>.tag){white-space:nowrap;min-width:70px}td{padding:8px 9px}.headlineButton{overflow-wrap:break-word}.split>*{min-width:0}.scroll{max-width:100%}.feedbackDock{max-width:min(400px,calc(100vw - 36px))}

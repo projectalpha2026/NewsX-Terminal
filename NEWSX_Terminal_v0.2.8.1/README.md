@@ -1,3 +1,7 @@
+# NEWSX Terminal — Editorial & Intelligent Freshness (0.2.8.1)
+
+Read [UPGRADE_V0281.md](UPGRADE_V0281.md) first. Earlier sections are historical. No new required variables.
+
 # NEWSX Terminal — Black Glass (0.2.8)
 
 Current release: [UPGRADE_V028.md](UPGRADE_V028.md). Read this first for migration, deployment, editorial changes and test limitations. No new required environment variables. The following sections are historical guides.

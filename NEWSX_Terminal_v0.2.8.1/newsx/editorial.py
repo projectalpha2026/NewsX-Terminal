@@ -51,7 +51,7 @@ def contextual_guard(text,source):
     return True
 
 def cache_key(row,cfg,model):
-    payload=['editorial-v028',row['source'],row['title'],row['summary'],cfg.get('ai_provider'),model,cfg.get('editorial_style','')]
+    payload=['editorial-v0281',row['source'],row['title'],row['summary'],cfg.get('ai_provider'),model,cfg.get('editorial_style','')]
     return hashlib.sha256(json.dumps(payload,ensure_ascii=False).encode()).hexdigest()
 
 def latency_stats(rows,parse):
@@ -60,3 +60,22 @@ def latency_stats(rows,parse):
         p,d=parse(row['published']),parse(row['detected'])
         if p and d and d>=p:values.append((d-p).total_seconds())
     return (len(values),round(statistics.median(values),2) if values else None)
+
+# Display only: never pass this representation to the publishing API.
+REPORT_SUFFIX = re.compile(r"\s*,\s*("+'|'.join(map(re.escape,PUBLISHERS))+r")\s+(?:reports?|reported)\.?$",re.I)
+def display_title(text):
+    text=' '.join(html.unescape(text or '').split())
+    m=REPORT_SUFFIX.search(text) or SUFFIX.search(text)
+    if m:
+        text=text[:m.start()].rstrip(' ,.;')
+        if text and text[-1] not in '.!?':text+='.'
+    return format_money(text)
+
+def public_attribution_ok(text,title,stored=''):
+    m=REPORT_SUFFIX.search(stored or '') or REPORT_SUFFIX.search(title or '')
+    name=publisher_suffix(title) or (m.group(1) if m else '')
+    return not name or bool(re.search(r'\b'+re.escape(name)+r'\b',text,re.I))
+
+def scan_interval(base,configured,failures=0):
+    interval=max(base,configured)
+    return max(interval,min(3600,interval*2**min(max(0,failures),5)))

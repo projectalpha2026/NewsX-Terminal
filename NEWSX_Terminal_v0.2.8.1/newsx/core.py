@@ -11,8 +11,9 @@ from .intelligence import CATEGORIES,CATEGORY_MAP,related,conflict,publisher
 from . import autonomy as au, editorial
 
 UTC=timezone.utc
-DEFAULTS={'mode':'automatic','interval':15,'max_age':30,'budget':50.0,'price':0.015,'importance':70,'paused':False,'model':'qwen3:4b','market_threshold':3.0,'categories':CATEGORIES,'ai_enabled':True,'market_watch':{},'market_thresholds':{},'provider_enabled':{},'source_publication':{},'source_max_age':{},'multi_source_auto':False,'source_first_party':{},'source_cloud_ai':{},'ai_provider':'openai','ai_budget':5.0,'ai_input_price':0.10,'ai_output_price':0.50,'editorial_style':'Short, factual, hook-driven. Use JUST IN or BREAKING only for fresh material.'}
-DEFAULTS.update({'auto_ai_drafts':False,'category_max_age':{}})
+DEFAULTS={'mode':'automatic','interval':15,'max_age':180,'budget':50.0,'price':0.015,'importance':70,'paused':False,'model':'qwen3:4b','market_threshold':3.0,'categories':CATEGORIES,'ai_enabled':True,'market_watch':{},'market_thresholds':{},'provider_enabled':{},'source_publication':{},'source_max_age':{},'multi_source_auto':False,'source_first_party':{},'source_cloud_ai':{},'ai_provider':'openai','ai_budget':5.0,'ai_input_price':0.10,'ai_output_price':0.50,'editorial_style':'Short, factual, hook-driven. Use JUST IN or BREAKING only for fresh material.'}
+CATEGORY_AGES={'Federal Reserve':5,'Economics':10,'Stock Markets':15,'Commodities':15,'Crypto':30,'Corporate News':60,'Global News':120,'Politics':120,'Geopolitics':120,'AI & Technology':120,'Trending News':180}
+DEFAULTS.update({'auto_ai_drafts':False,'category_max_age':CATEGORY_AGES})
 DEFAULTS.update({'weekly_recap':True,'weekly_events':True,'weekly_auto':False,'weekly_format':'thread','weekly_ai':False,'weekly_market_rights':[], 'weekly_calendar_rights':['BLS','BEA','FOMC']})
 SOURCES=[
  ('fed','Federal Reserve','https://www.federalreserve.gov/feeds/press_monetary.xml','Fed',True,60),
@@ -37,8 +38,8 @@ SOURCES=[
 CALENDARS={'BLS':'https://www.bls.gov/schedule/news_release/bls.ics','BEA':'https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics'}
 
 def freshness_minutes(cfg,source,category=None):
-    cap=cfg['max_age']; category=CATEGORY_MAP.get(category,category)
-    return min(cap,cfg.get('source_max_age',{}).get(source,cap),cfg.get('category_max_age',{}).get(category,cap))
+    cap=min(180,cfg['max_age']); category=CATEGORY_MAP.get(category,category)
+    return min(cap,cfg.get('source_max_age',{}).get(source,cap),cfg.get('category_max_age',{}).get(category,CATEGORY_AGES.get(category,cap)))
 
 def now(): return datetime.now(UTC)
 def stamp(d=None): return (d or now()).astimezone(UTC).isoformat(timespec='seconds')
@@ -111,10 +112,12 @@ def parse_calendar(raw,source):
             yield {'source':source,'time':stamp(d),'title':fields['SUMMARY'][1].replace('\\,',',').replace('\\n',' ')}
 
 def classify(title,summary):
-    text=(title+' '+summary).lower()
-    patterns=[('Fed',r'\bfomc\b|federal reserve|monetary policy|interest rate'),('Macro',r'consumer price index|producer price index|\bcpi\b|\bppi\b|nonfarm|employment situation|gross domestic product|personal income and outlays|\bpce\b|inflation|unemployment'),('Crypto',r'bitcoin|ethereum|crypto|stablecoin'),('Markets',r'stock market|nasdaq|s&p 500|dow jones|market crash|trading halt'),('Geopolitics',r'ceasefire|sanction|tariff|earthquake|invasion|war\b'),('Technology',r'artificial intelligence|\bai\b|nvidia|semiconductor'),('Corporate',r'earnings|bankruptcy|acquisition|layoffs'),('Commodities',r'crude oil|\bgold\b|natural gas'),('Politics',r'election|president|parliament|congress|government')]
+    text=title.lower()
+    patterns=[('Fed',r'\bfomc\b|federal reserve|monetary policy|interest rate'),('Macro',r'consumer price index|producer price index|\bcpi\b|\bppi\b|nonfarm|\bnfp\b|employment situation|gross domestic product|personal income and outlays|\bpce\b|inflation|unemployment'),('Crypto',r'bitcoin|ethereum|crypto|stablecoin'),('Markets',r'stock market|nasdaq|s&p 500|dow jones|market crash|trading halt|\bvix\b|\bforex\b|treasury yields?'),('Geopolitics',r'ceasefire|sanction|tariff|earthquake|invasion|war\b'),('Technology',r'artificial intelligence|\bai\b|nvidia|semiconductor'),('Corporate',r'earnings|bankruptcy|acquisition|layoffs|merger|quarterly revenue|announces.*investment'),('Commodities',r'crude oil|\bgold\b|natural gas'),('Politics',r'election|president|parliament|congress|government')]
     for cat,p in patterns:
         if re.search(p,text): return cat,90 if cat in ('Fed','Macro') else 75
+    if re.search(r'\b(?:viral|trending)\b',title,re.I):return 'Trending',70
+    if re.search(r'\b(?:announces?|approves?|launches?|signs?|warns?|urges?|resigns?|suspends?)\b',title,re.I):return 'Global',70
     return 'Global',60
 
 # Deterministic extraction from an official source. Narrow rules deliberately fail closed.
@@ -190,8 +193,14 @@ CREATE INDEX IF NOT EXISTS stories_publication_idx ON stories(published DESC);''
                 c.executescript((__import__('pathlib').Path(__file__).parent/'migrations'/'005_weekly.sql').read_text().split('INSERT INTO newsx_schema')[0])
                 c.executescript((__import__('pathlib').Path(__file__).parent/'migrations'/'006_intelligence.sql').read_text().split('INSERT INTO newsx_schema')[0])
                 c.executescript((__import__('pathlib').Path(__file__).parent/'migrations'/'007_editorial.sql').read_text().split('INSERT INTO newsx_schema')[0])
-                c.execute('PRAGMA user_version=8')
+                c.executescript((__import__('pathlib').Path(__file__).parent/'migrations'/'008_freshness.sql').read_text().split('INSERT INTO newsx_schema')[0])
+                c.execute('PRAGMA user_version=9')
             for k,v in DEFAULTS.items(): c.execute('INSERT INTO config VALUES (?,?) ON CONFLICT DO NOTHING',(k,json.dumps(v)))
+            # Apply requested defaults once, retaining source-specific caps.
+            if not c.execute("SELECT 1 FROM config WHERE k='freshness_v0281'").fetchone():
+                c.execute("UPDATE config SET v=? WHERE k='max_age'",(json.dumps(180),))
+                c.execute("UPDATE config SET v=? WHERE k='category_max_age'",(json.dumps(CATEGORY_AGES),))
+                c.execute("INSERT INTO config VALUES ('freshness_v0281','true')")
             for s in SOURCES: c.execute('INSERT INTO sources(id,enabled) VALUES (?,?) ON CONFLICT DO NOTHING',(s[0],0 if s[0] in ('boc','rba','sec_litigation','fed_testimony','fed_regulation','sec_suspensions','sec_statements') else 1))
             for r in c.execute("SELECT id,headline FROM stories WHERE status IN ('ready','review','stale') AND headline IS NOT NULL AND headline<>''").fetchall():
                 if not publishable_headline(r['headline']):
@@ -237,6 +246,7 @@ CREATE INDEX IF NOT EXISTS stories_publication_idx ON stories(published DESC);''
             else: c.execute('SELECT pg_advisory_xact_lock(336630)')
             if source=='gdelt' and c.execute('SELECT 1 FROM stories WHERE source=? AND url=?',(source,item['url'])).fetchone():return
             if c.execute('SELECT 1 FROM stories WHERE source=? AND url=? AND published IS NOT DISTINCT FROM ?',(source,item['url'],item.get('published'))).fetchone(): return
+            if any((not au.trusted_origin(source,item['url'])) or (old['summary'] or '').split('\n',1)[0]==item.get('summary','') for old in c.execute("SELECT summary FROM stories WHERE source=? AND url=? AND status='stale' AND title=?",(source,item['url'],title))): return
             links=[]; flags=[]; domains={publisher(item['url'])}; discovery=source=='gdelt'
             for r in c.execute("SELECT id,title,headline,evidence,url,status FROM stories WHERE detected>? AND (status NOT IN ('stale','duplicate') OR (source='gdelt' AND published IS NULL))",(stamp(now()-timedelta(hours=24)),)):
                 if r['status']=='stale' and not discovery:continue
@@ -250,7 +260,7 @@ CREATE INDEX IF NOT EXISTS stories_publication_idx ON stories(published DESC);''
                 if status=='stale': continue
                 if evidence and r['evidence'] and same(title,r['title']) and not same(headline,r['headline'] or ''):
                     status='review'; reason='Possible revision or updated official release; verify manually'; flags.append((r['id'],'possible revision',reason)); continue
-                if same(title,r['title']) or au.near_duplicate(title,r['title']) or (headline and same(headline,r['headline'] or '')): status='duplicate'; reason='Similar recent story'
+                if same(title,r['title']) or au.near_duplicate(title,r['title']) or same(editorial.display_title(title),editorial.display_title(r['title'])) or (headline and same(headline,r['headline'] or '')): status='duplicate'; reason='Similar recent story'
             if discovery and not dt:
                 score=min(95,score+5*max(0,len(domains-{''})-1)); reason=f'Discovery only: {len(domains-{""})} related publisher domains; publication time and claims unverified'
             new_id=c.execute('INSERT INTO stories(source,title,url,summary,published,detected,category,score,headline,evidence,status,reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id',(source,title,item['url'],(item.get('summary','')+'\n'+body)[:18000],item.get('published'),stamp(),cat,score,headline,evidence,status,reason)).fetchone()[0]
