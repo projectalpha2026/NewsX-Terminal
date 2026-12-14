@@ -86,7 +86,8 @@ class MeterTests(unittest.TestCase):
             with patch.object(ai.requests,'post',return_value=response) as p:
                 self.assertEqual(ai.metered_draft(s,row,cfg,None,publishable_headline,stamp,web.ai_summary),'JUST IN: Spending is $10 MILLION');p.assert_called_once()
                 cfg['ai_budget']=0
-                with self.assertRaises(ai.BudgetError):ai.metered_draft(s,row,cfg,None,publishable_headline,stamp,web.ai_summary)
+                self.assertEqual(ai.metered_draft(s,row,cfg,None,publishable_headline,stamp,web.ai_summary),'JUST IN: Spending is $10 MILLION') # cache hit uses no credits
+                with self.assertRaises(ai.BudgetError):ai.metered_draft(s,{**row,'summary':'Changed evidence'},cfg,None,publishable_headline,stamp,web.ai_summary)
                 p.assert_called_once()
             with s.db() as c:self.assertEqual(web.ai_summary(c)['input_tokens'],1000)
     def test_uncertainty_guard(self):self.assertFalse(ai.valid_draft('JUST IN: Company raises $10 MILLION','Company reportedly raises $10 MILLION',publishable_headline))

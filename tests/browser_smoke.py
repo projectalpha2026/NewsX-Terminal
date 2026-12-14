@@ -24,6 +24,10 @@ async def main():
         await page.evaluate("""({state,story})=>{window.fixtureState=state;window.fixtureStory=story;window.delay=0;window.fail=false;window.fetch=async(path)=>{let value={};if(path==='/api/session')value={csrf:'test'};else if(path==='/api/state')value=window.fixtureState;else if(path.startsWith('/api/stories')){await new Promise(r=>setTimeout(r,window.delay));if(window.fail)return {ok:false,json:async()=>({detail:'Temporary failure'})};value=[window.fixtureStory]}return {ok:true,json:async()=>value}}}""",{'state':state,'story':story})
         await page.add_script_tag(content=(ROOT/'newsx/static/app.js').read_text())
         await page.get_by_text('JUST IN: Test fixture',exact=True).wait_for()
+        assert 'V0.2.' not in await page.locator('aside').inner_text()
+        assert 'radial-gradient' in await page.locator('body').evaluate('(e)=>getComputedStyle(e).backgroundImage')
+        await page.get_by_role('button',name='Live News',exact=True).click();await page.locator('select').first.select_option('breaking');await page.get_by_role('button',name='Overview',exact=True).click()
+        await page.get_by_text('JUST IN: Test fixture',exact=True).wait_for()
         await page.evaluate("window.delay=1500")
         # Directly trigger the same background refresh function; it must not empty the UI.
         await page.evaluate('void refresh()');await page.wait_for_timeout(200)

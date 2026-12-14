@@ -1,8 +1,18 @@
-NEWSX v0.2.7 local validation
-python -m unittest discover -s tests -q: 131 total, 121 passed, 10 skipped (dedicated PostgreSQL unavailable).
-node --check newsx/static/app.js: passed.
-python -m compileall -q newsx: passed.
-Chromium (mocked HTTP): passed slow/error refresh, settings feedback, sources, OAuth panel, weekly preview, advanced calendar filter, diagnostic/custom-feed controls.
-Offline benchmark: 300 synthetic records in 3.508s, 85.5 records/s (not network latency; measured before final diagnostics cleanup).
-Offline weekly calendar benchmark: 120 synthetic events, 100 renders in 0.244s, 2.44 ms/render.
-No live authenticated X or OpenAI requests, no live X sends, no Docker/Railway test. Ten PostgreSQL tests await execution in CI or a dedicated test database.
+NEWSX 0.2.8 — local development validation
+
+python -m unittest discover -s tests -v
+141 discovered; 130 passed; 11 skipped (dedicated live PostgreSQL test database unavailable); 0 failed.
+Includes nine new local editorial/telemetry/freshness tests and one new PostgreSQL migration test (skipped).
+
+python tests/browser_smoke.py
+PASS: Chromium rendered actual frontend with mocked API; retained content during slow response and failure, navigation, feedback success/failure, weekly preview, calendar, source controls; gradient and absence of sidebar version checked.
+
+node --check newsx/static/app.js — passed
+python -m compileall -q newsx — passed
+
+Offline synthetic benchmark: 300 records in 4.378s; 68.5 records/s.
+Offline weekly calendar render: 120 synthetic events, 100 renders in 0.258s; 2.58 ms/render.
+No network calls in benchmarks. Not a live latency or server capacity claim.
+
+No live X/AI requests or publication; no provider charges during tests.
+Unverified: live PostgreSQL migration and integration, Docker build, Railway deployment, actual provider permissions and authentication, long posts/threads and live publishing. See UPGRADE_V028.md.

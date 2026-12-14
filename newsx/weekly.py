@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import requests
 from fastapi import HTTPException
 from .core import now, stamp, date, extract, publishable_headline, format_headline, same
-from . import autonomy as au
+from . import autonomy as au, editorial
 
 PH=ZoneInfo('Asia/Manila'); NY=ZoneInfo('America/New_York')
 OPENING="🚨 Here's what happened in the markets last week — in case you missed it!"
@@ -142,7 +142,7 @@ def recap(c,cfg,due,market,reference):
     start,end=window('recap',due); enabled={r['id']:bool(r['enabled']) for r in c.execute('SELECT id,enabled FROM sources')}; lines=[]; evidence=[]
     for r in c.execute('SELECT * FROM stories WHERE published>=? AND published<? ORDER BY score DESC,published DESC,id DESC',(stamp(start),stamp(min(end,reference)))):
         if r['score']<cfg['importance'] or not verified_story(c,r,cfg,enabled):continue
-        line=re.sub(r'^(BREAKING|JUST IN): ','',r['headline']);
+        line=editorial.format_money(editorial.clean_title(re.sub(r'^(BREAKING|JUST IN): ','',r['headline']),r['source'],bool(au.trusted_origin(r['source'],r['url']))));
         if weight(line)>250 or any(same(format_headline(line),format_headline(x)) or au.near_duplicate(line,x) for x in lines):continue
         lines.append(line);evidence.append({'id':r['id'],'source':r['source'],'published':r['published'],'headline':r['headline']})
     perf=[]; sp=None

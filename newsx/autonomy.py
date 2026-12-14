@@ -3,6 +3,7 @@ import re, hashlib, json, math, unicodedata
 from datetime import timedelta
 from difflib import SequenceMatcher, unified_diff
 from urllib.parse import urlsplit
+from . import editorial
 
 # Same agency feeds share one provenance group. Discovery/aggregators never count.
 ORIGINS={
@@ -50,6 +51,8 @@ def trusted_origin(source,url):
 def evidence_title(row):
     # Only factual, declarative, unquoted, sufficiently specific headline text.
     t=row['title'].strip()
+    suffix=editorial.publisher_suffix(t)
+    if suffix and suffix.casefold()!=editorial.AGENCIES.get(row['source'],'').casefold():return None
     if SENSITIVE.search(t) or re.search(r'[?"“”]',t) or len(token_set(t))<5:return None
     if not re.search(r'\b(?:announces|raises|lowers|holds|launches|opens|closes|signs|publishes|releases|approves|issues|increases|decreases|cuts|expands|agrees|reaches|reports|completes)\b',t,re.I):return None
     # Do not turn titles into statements with new wording or inferred causation.
@@ -61,7 +64,7 @@ def eligible_pair(a,b,cfg,enabled,reference,parse_date,freshness):
     for r in (a,b):
         sid=r['source']; group=trusted_origin(sid,r['url']); dt=parse_date(r['published'])
         if not group or not enabled.get(sid) or not cfg.get('source_publication',{}).get(sid) or not cfg.get('source_first_party',{}).get(sid):return False
-        if not dt or not reference-timedelta(minutes=freshness(cfg,sid))<=dt<=reference+timedelta(minutes=2):return False
+        if not dt or not reference-timedelta(minutes=freshness(cfg,sid,r['category']))<=dt<=reference+timedelta(minutes=2):return False
         if r['status'] in ('stale','rejected','failed','unknown','sending','published'):return False
         if re.search(r'\b(?:joint statement|joint release|joint announcement|in a joint|according to|reuters|associated press|syndicated|via newswire)\b',r['summary'][:3000],re.I):return False
         groups.append(group)
@@ -133,7 +136,7 @@ def semantic_candidate(a,b):
     # Local domain phrase normalization for review suggestions only, not independent verification.
     def concepts(t):
         t=canonical(t)
-        for pat,val in [(r'\bfederal reserve\b|\bfed\b','federalreserve'),(r'\binterest rates?\b|\bpolicy rates?\b','policyrate'),(r'\b(?:hikes?|raises?|increases?)\b','raise'),(r'\b(?:cuts?|lowers?|reduces?)\b','lower'),(r'\b(?:acquires?|purchases?|buys?)\b','acquire'),(r'\b(?:jobless rate|unemployment rate)\b','unemploymentrate'),(r'\b(?:shares|stocks)\b','shares'),(r'\b(?:slumps?|plunges?|drops?|falls?)\b','fall'),(r'\b(?:surges?|jumps?|climbs?|rises?)\b','rise')]:t=re.sub(pat,val,t)
+        for pat,val in [(r'\bfederal reserve\b|\bfed\b','federalreserve'),(r'\binterest rates?\b|\bpolicy rates?\b','policyrate'),(r'\b(?:hikes?|raises?|increases?)\b','raise'),(r'\b(?:cuts?|lowers?|reduces?)\b','lower'),(r'\b(?:acquires?|purchases?|buys?)\b','acquire'),(r'\b(?:jobless rate|unemployment rate)\b','unemploymentrate'),(r'\b(?:shares|stocks)\b','shares'),(r'\b(?:slumps?|plunges?|drops?|falls?)\b','fall'),(r'\b(?:surges?|jumps?|climbs?|rises?)\b','rise'),(r'\b(?:consumer price index|cpi)\b','consumerpriceindex'),(r'\b(?:gross domestic product|gdp)\b','grossdomesticproduct'),(r'\b(?:nonfarm payrolls|non-farm payrolls|nfp)\b','nonfarmpayrolls'),(r'\b(?:profits|earnings)\b','earnings'),(r'\b(?:basis points|bps)\b','basispoints')]:t=re.sub(pat,val,t)
         return token_set(t)
     x,y=concepts(a),concepts(b)
     return min(len(x),len(y))>=4 and len(x&y)/max(1,len(x|y))>=.80

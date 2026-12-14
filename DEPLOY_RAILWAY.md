@@ -1,3 +1,7 @@
+# v0.2.8 deployment update
+
+Follow [UPGRADE_V028.md](UPGRADE_V028.md). Additive migration 007, existing PostgreSQL and credentials, no additional required variables or services. Back up before deployment and keep one replica.
+
 # v0.2.7 deployment update
 
 Follow [UPGRADE_V027.md](UPGRADE_V027.md) before the historical deployment instructions below. No new required variables. Optional `NEWSX_FEED_HOSTS` enables approved custom public feed hosts. Migration 006 is additive; back up PostgreSQL before deploying.

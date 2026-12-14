@@ -8,11 +8,11 @@ from contextlib import contextmanager
 from defusedxml import ElementTree as ET
 from bs4 import BeautifulSoup
 from .intelligence import CATEGORIES,CATEGORY_MAP,related,conflict,publisher
-from . import autonomy as au
+from . import autonomy as au, editorial
 
 UTC=timezone.utc
 DEFAULTS={'mode':'automatic','interval':15,'max_age':30,'budget':50.0,'price':0.015,'importance':70,'paused':False,'model':'qwen3:4b','market_threshold':3.0,'categories':CATEGORIES,'ai_enabled':True,'market_watch':{},'market_thresholds':{},'provider_enabled':{},'source_publication':{},'source_max_age':{},'multi_source_auto':False,'source_first_party':{},'source_cloud_ai':{},'ai_provider':'openai','ai_budget':5.0,'ai_input_price':0.10,'ai_output_price':0.50,'editorial_style':'Short, factual, hook-driven. Use JUST IN or BREAKING only for fresh material.'}
-DEFAULTS.update({'auto_ai_drafts':False})
+DEFAULTS.update({'auto_ai_drafts':False,'category_max_age':{}})
 DEFAULTS.update({'weekly_recap':True,'weekly_events':True,'weekly_auto':False,'weekly_format':'thread','weekly_ai':False,'weekly_market_rights':[], 'weekly_calendar_rights':['BLS','BEA','FOMC']})
 SOURCES=[
  ('fed','Federal Reserve','https://www.federalreserve.gov/feeds/press_monetary.xml','Fed',True,60),
@@ -36,7 +36,9 @@ SOURCES=[
 ]
 CALENDARS={'BLS':'https://www.bls.gov/schedule/news_release/bls.ics','BEA':'https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics'}
 
-def freshness_minutes(cfg,source):return min(cfg['max_age'],cfg.get('source_max_age',{}).get(source,cfg['max_age']))
+def freshness_minutes(cfg,source,category=None):
+    cap=cfg['max_age']; category=CATEGORY_MAP.get(category,category)
+    return min(cap,cfg.get('source_max_age',{}).get(source,cap),cfg.get('category_max_age',{}).get(category,cap))
 
 def now(): return datetime.now(UTC)
 def stamp(d=None): return (d or now()).astimezone(UTC).isoformat(timespec='seconds')
@@ -187,7 +189,8 @@ CREATE INDEX IF NOT EXISTS stories_publication_idx ON stories(published DESC);''
                 c.executescript((__import__('pathlib').Path(__file__).parent/'migrations'/'004_oauth_publishing.sql').read_text().split('INSERT INTO newsx_schema')[0])
                 c.executescript((__import__('pathlib').Path(__file__).parent/'migrations'/'005_weekly.sql').read_text().split('INSERT INTO newsx_schema')[0])
                 c.executescript((__import__('pathlib').Path(__file__).parent/'migrations'/'006_intelligence.sql').read_text().split('INSERT INTO newsx_schema')[0])
-                c.execute('PRAGMA user_version=7')
+                c.executescript((__import__('pathlib').Path(__file__).parent/'migrations'/'007_editorial.sql').read_text().split('INSERT INTO newsx_schema')[0])
+                c.execute('PRAGMA user_version=8')
             for k,v in DEFAULTS.items(): c.execute('INSERT INTO config VALUES (?,?) ON CONFLICT DO NOTHING',(k,json.dumps(v)))
             for s in SOURCES: c.execute('INSERT INTO sources(id,enabled) VALUES (?,?) ON CONFLICT DO NOTHING',(s[0],0 if s[0] in ('boc','rba','sec_litigation','fed_testimony','fed_regulation','sec_suspensions','sec_statements') else 1))
             for r in c.execute("SELECT id,headline FROM stories WHERE status IN ('ready','review','stale') AND headline IS NOT NULL AND headline<>''").fetchall():
@@ -224,9 +227,9 @@ CREATE INDEX IF NOT EXISTS stories_publication_idx ON stories(published DESC);''
         if ext and publishable_headline(ext[0]): headline,evidence=ext; status='ready'; reason='Deterministic primary-source extraction'
         if not headline:
             prefix={'fed':'Fed','speeches':'Fed','bls':'BLS','bea':'BEA','ecb':'ECB','boe':'BoE','un':'UN'}.get(source,'')
-            candidate=format_headline((prefix+': ' if prefix else '')+title)
+            candidate=format_headline(editorial.format_money(editorial.clean_title((prefix+': ' if prefix else '')+title,source, bool(au.trusted_origin(source,item['url'])))))
             headline=candidate if publishable_headline(candidate) else ''
-        if not dt or (now()-dt).total_seconds()>freshness_minutes(cfg,source)*60 or dt>now()+timedelta(minutes=2): status='stale'; reason='Missing, old or future publication timestamp'
+        if not dt or (now()-dt).total_seconds()>freshness_minutes(cfg,source,cat)*60 or dt>now()+timedelta(minutes=2): status='stale'; reason='Missing, old or future publication timestamp'
         elif score<cfg['importance']: status='review'; reason='Below importance threshold'
         if re.search(r'\b(killed|dead|death|assassinat\w*|allegation\w*|fraud|attack|shooting|rape)\b',title,re.I): status='review' if status!='stale' else status; reason='Sensitive claim; manual review required'
         with self.db() as c:

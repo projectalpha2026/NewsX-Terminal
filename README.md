@@ -1,3 +1,7 @@
+# NEWSX Terminal — Black Glass (0.2.8)
+
+Current release: [UPGRADE_V028.md](UPGRADE_V028.md). Read this first for migration, deployment, editorial changes and test limitations. No new required environment variables. The following sections are historical guides.
+
 # NEWSX v0.2.7 — Economic & Global News Intelligence
 
 See [UPGRADE_V027.md](UPGRADE_V027.md) for the current upgrade, configuration, limitations and test instructions. Earlier guides below describe preserved functionality.

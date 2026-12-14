@@ -38,7 +38,7 @@ def credentials():
     return tuple((os.environ.get(k) or values.get(k,'')).strip() for k in KEYS)
 
 def fetch(url,headers=None,params=None):
-    with requests.get(url,headers={'User-Agent':'NEWSX/0.2.5 news reader',**(headers or {})},params=params,timeout=(5,12),allow_redirects=False,stream=True) as r:
+    with requests.get(url,headers={'User-Agent':'NEWSX/'+__version__+' news reader',**(headers or {})},params=params,timeout=(5,12),allow_redirects=False,stream=True) as r:
         if r.status_code==304: return None,r.headers
         if r.status_code!=200: raise RuntimeError('HTTP '+str(r.status_code))
         chunks=[]; size=0
@@ -77,7 +77,23 @@ class Engine:
             if status.get('ready') and status.get('refresh_due'):
                 try:self.xaccount.access()
                 except xauth.AuthError:self.armed=False;self.s.log('WARN','X renewal requires reconnection')
+    def measured_source(self,sid,fn,*args):
+        with self.s.db() as c:
+            row=c.execute('SELECT enabled FROM sources WHERE id=?',(sid,)).fetchone()
+            if not row or not row['enabled']:return
+            previous=c.execute('SELECT COALESCE(MAX(id),0) AS last_id FROM stories WHERE source=?',(sid,)).fetchone()[0]
+        started=stamp(); tick=time.monotonic()
+        try:return fn(*args)
+        finally:
+            try:
+                with self.s.db() as c:
+                    rows=c.execute('SELECT published,detected FROM stories WHERE source=? AND id>?',(sid,previous)).fetchall()
+                    samples,median=editorial.latency_stats(rows,date)
+                    c.execute('INSERT INTO source_scan_metrics VALUES (?,?,?,?,?,?,?) ON CONFLICT(source) DO UPDATE SET started=excluded.started,finished=excluded.finished,duration_ms=excluded.duration_ms,records=excluded.records,latency_samples=excluded.latency_samples,median_latency_seconds=excluded.median_latency_seconds',(sid,started,stamp(),int((time.monotonic()-tick)*1000),len(rows),samples,median))
+            except Exception:self.s.log('WARN','Source metrics unavailable: '+sid)
     def source(self,src):
+        return self.measured_source(src[0],self._source,src)
+    def _source(self,src):
         sid,name,url,category,official,interval=src
         with self.s.db() as c: state=dict(c.execute('SELECT * FROM sources WHERE id=?',(sid,)).fetchone())
         if not state['enabled']: return
@@ -187,7 +203,7 @@ class Engine:
             if time.monotonic()<self.ai_next:return
             with self.s.db() as c:
                 rows=c.execute("SELECT * FROM stories WHERE status='review' AND published>=? AND published<=? AND score>=? AND NOT EXISTS (SELECT 1 FROM auto_drafts a WHERE a.story=stories.id) ORDER BY score DESC,published DESC LIMIT 20",(stamp(now()-timedelta(minutes=cfg['max_age'])),stamp(now()+timedelta(minutes=2)),cfg['importance'])).fetchall()
-                r=next((dict(x) for x in rows if cfg.get('source_cloud_ai',{}).get(x['source']) and cfg.get('source_publication',{}).get(x['source'],x['source'] in ('fed','bls','bea')) and date(x['published'])>=now()-timedelta(minutes=freshness_minutes(cfg,x['source']))),None)
+                r=next((dict(x) for x in rows if cfg.get('source_cloud_ai',{}).get(x['source']) and cfg.get('source_publication',{}).get(x['source'],x['source'] in ('fed','bls','bea')) and date(x['published'])>=now()-timedelta(minutes=freshness_minutes(cfg,x['source'],x['category']))),None)
                 if not r:return
                 c.execute('INSERT INTO auto_drafts VALUES (?,?,?) ON CONFLICT DO NOTHING',(r['id'],stamp(),'pending'))
             self.ai_next=time.monotonic()+60
@@ -291,7 +307,7 @@ class Engine:
         self.running=True
         try:
             self.s.log('INFO','Scanner started; live publishing disarmed')
-            with ThreadPoolExecutor(max_workers=5) as pool, ThreadPoolExecutor(max_workers=1) as weekly_pool:
+            with ThreadPoolExecutor(max_workers=4) as pool, ThreadPoolExecutor(max_workers=4) as news_pool, ThreadPoolExecutor(max_workers=2) as priority_pool, ThreadPoolExecutor(max_workers=1) as weekly_pool, ThreadPoolExecutor(max_workers=1) as publish_pool:
                 pending={}
                 while not self.stop.is_set():
                     cfg=self.s.config(); t=time.monotonic()
@@ -302,14 +318,18 @@ class Engine:
                             del pending[key]
                     if not cfg['paused']:
                         with self.s.db() as c: near=c.execute('SELECT 1 FROM calendar WHERE time BETWEEN ? AND ? LIMIT 1',(stamp(now()-timedelta(minutes=10)),stamp(now()+timedelta(minutes=5)))).fetchone()
-                        def submit(key,interval,fn,*args):
+                        def submit(key,interval,fn,*args,executor=None):
                             if key not in pending and t>=self.next.get(key,0) and not (key in ('calendar','fred_calendar','census_calendar','boc_calendar') and 'diagnostic:calendar' in pending):
-                                self.next[key]=t+interval; pending[key]=(weekly_pool if key=='weekly' else pool).submit(fn,*args)
+                                self.next[key]=t+interval; pending[key]=(executor or (weekly_pool if key=='weekly' else pool)).submit(fn,*args)
+                        with self.s.db() as c:enabled={r['id'] for r in c.execute('SELECT id FROM sources WHERE enabled=1')}
                         for src in SOURCES:
-                            sid=src[0]; interval=max(src[5],cfg['interval'])
+                            sid=src[0]
+                            if sid not in enabled:continue
+                            interval=max(src[5],cfg['interval'])
                             if near and sid in ('bls','bea'):interval=src[5]
-                            submit(sid,interval,self.source,src)
-                        for custom in upgrade.custom_sources(self.s):submit(custom['id'],max(custom['interval'],cfg['interval']),upgrade.scan_custom,self,custom)
+                            submit(sid,interval,self.source,src,executor=priority_pool if sid in ('fed','bls','bea') else news_pool)
+                        for custom in upgrade.custom_sources(self.s):
+                            if custom['id'] in enabled:submit(custom['id'],max(custom['interval'],cfg['interval']),self.measured_source,custom['id'],upgrade.scan_custom,self,custom,executor=news_pool)
                         submit('calendar',3600,self.calendar)
                         submit('census_calendar',3600,self.census_calendar)
                         submit('boc_calendar',3600,self.boc_calendar)
@@ -321,14 +341,17 @@ class Engine:
                                     self.diagnostic_requests.remove(service)
                                     submit(key,0,upgrade.diagnose,self,service)
                         submit('backup',3600,self.backup)
+                        submit('cache_prune',3600,self.prune_editorial_cache)
                         submit('markets',60,self.markets)
                         for provider,(_,_,seconds) in PROVIDERS.items():submit(provider,seconds,self.tradfi,provider)
                         submit('fred_calendar',3600,self.fred_calendar)
-                        self.auto()
+                        submit('publisher',1,self.auto,executor=publish_pool)
                         submit('x_renew',60,self.renew_x)
                         submit('weekly',15,weekly.tick,self)
                     self.wake.wait(1); self.wake.clear()
         finally:self.armed=False; self.running=False
+    def prune_editorial_cache(self):
+        with self.s.db() as c:c.execute('DELETE FROM editorial_cache WHERE created<?',(stamp(now()-timedelta(days=7)),))
     def auto(self):
         cfg=self.s.config()
         if self.stop.is_set() or cfg['mode']!='automatic' or not self.armed or cfg['paused']:return
@@ -352,7 +375,7 @@ class Engine:
                 if self.s.postgres is None: c.execute('BEGIN IMMEDIATE')
                 r=c.execute('SELECT * FROM stories WHERE id=?',(id,)).fetchone()
                 if not r or r['status']!='ready' or (not auto and not r['approved']) or (auto and not r['evidence'] and not r['approved']):raise HTTPException(409,'Story not eligible for publishing')
-                dt=date(r['published']); fresh=dt and now()-timedelta(minutes=freshness_minutes(cfg,r['source']))<=dt<=now()+timedelta(minutes=2)
+                dt=date(r['published']); fresh=dt and now()-timedelta(minutes=freshness_minutes(cfg,r['source'],r['category']))<=dt<=now()+timedelta(minutes=2)
                 if not fresh:
                     c.execute("UPDATE stories SET status='stale',reason='Expired before publication' WHERE id=?",(id,)); return {'status':'stale','reason':'Expired before publication'}
                 source_row=c.execute('SELECT enabled FROM sources WHERE id=?',(r['source'],)).fetchone()
@@ -399,6 +422,7 @@ class Engine:
                     if xid.isdigit():status='published'; reason='X confirmed post ID'
                 elif response.status_code in (400,401,402,403,404,422,429):
                     code=response.status_code;status='failed'; reason='X rejected request (HTTP '+str(code)+'); no automatic retry'
+                    if code==402:reason='X payment or credits unavailable (HTTP 402); check provider console'
                     if code==429:
                         # Only an explicit 429 can be requeued; never retry a timeout or 5xx.
                         headers=getattr(response,'headers',{})
@@ -495,16 +519,30 @@ def state():
         counts={r[0]:r[1] for r in c.execute('SELECT status,COUNT(*) FROM stories GROUP BY status')}; month=now().strftime('%Y-%m'); cost=weekly.used(c)
         day=now().astimezone(ZoneInfo('Asia/Manila')).replace(hour=0,minute=0,second=0,microsecond=0); today=c.execute("SELECT COUNT(*) FROM stories WHERE status='published' AND sent>=?",(stamp(day),)).fetchone()[0]
         today+=c.execute("SELECT COUNT(*) FROM weekly_attempts WHERE result='published' AND at>=?",(stamp(day),)).fetchone()[0]
-        detected_today=c.execute("SELECT COUNT(*) FROM stories WHERE detected>=? AND published>=? AND status NOT IN ('stale','duplicate')",(stamp(day),stamp(now()-timedelta(minutes=cfg['max_age'])))).fetchone()[0]
-        return {'version':__version__,'weekly_jobs':weekly.list_jobs(store,summary=True),'weekly_schedule':weekly.next_slots(now()),'weekly_market_options':list(weekly.MARKETS),'cloud_ai':cloud_ai.readiness(),'editorial_flags':[dict(r) for r in c.execute('SELECT * FROM editorial_flags ORDER BY created DESC LIMIT 30')],'macro_observations':upgrade.macro_rows(c),'watchdog':upgrade.watchdog_rows(c.execute('SELECT * FROM sources'),SOURCES,now()),'confirmed_cost_estimate':weekly.used(c,confirmed=True),'detected_today':detected_today,'fomc_dates':[dict(r) for r in c.execute('SELECT * FROM fomc_dates WHERE day>=? ORDER BY day',(now().astimezone(ZoneInfo('America/New_York')).date().isoformat(),))],'counts':counts,'source_activity':[dict(r) for r in c.execute("SELECT source,COUNT(*) AS records,MAX(detected) AS last_detected,MAX(published) AS last_published FROM stories WHERE detected>=? GROUP BY source",(stamp(now()-timedelta(hours=24)),))],'provider_meta':[{'id':k,'name':v[0],'key_configured':not v[1] or bool(os.getenv(v[1],'').strip()),'watch':cfg['market_watch'].get(k,DEFAULT_WATCH[k])} for k,v in PROVIDERS.items()],'provider_health':[dict(r) for r in c.execute('SELECT * FROM provider_health')],'quotes':[dict(r) for r in c.execute('SELECT * FROM market_quotes ORDER BY provider,symbol')],'alerts':[dict(r) for r in c.execute('SELECT * FROM market_alerts ORDER BY id DESC LIMIT 30')],'credential_fields':dict(zip(KEYS,[bool(x.strip()) for x in credentials()])),'today':today,'cost':cost,'config':cfg,'armed':engine.armed,'running':engine.running,'credentials':engine.x_ready(),'x_account':engine.xaccount.status() if engine.oauth_mode() else {'mode':'legacy','ready':all(credentials())},'ai_usage':ai_summary(c),'database':'PostgreSQL' if store.postgres is not None else 'SQLite','hosted':bool(HOSTED_ORIGIN),'ollama_configured':bool(OLLAMA_URL),'sources':[dict(r) for r in c.execute('SELECT id,enabled,last,error FROM sources')],'source_meta':[{'id':s[0],'name':s[1],'category':s[3],'provenance':au.ORIGINS.get(s[0],(None,None))[0]} for s in SOURCES]+[{'id':r['id'],'name':r['name'],'category':'Custom','provenance':None} for r in upgrade.custom_sources(store)],'custom_feeds':upgrade.custom_sources(store),'calendar_advanced':upgrade.calendar_view(c),'calendar_checks':[dict(r) for r in c.execute('SELECT * FROM calendar_checks ORDER BY source')],'calendar_changes':[dict(r) for r in c.execute('SELECT * FROM calendar_changes ORDER BY detected DESC LIMIT 30')],'diagnostics':[dict(r) for r in c.execute('SELECT * FROM diagnostics ORDER BY service')],'date_calendar':[dict(r) for r in c.execute('SELECT * FROM calendar WHERE LENGTH(time)=10 AND time>=? ORDER BY time LIMIT 100',(now().date().isoformat(),))],'calendar':[dict(r) for r in c.execute('SELECT * FROM calendar WHERE LENGTH(time)>10 AND time>=? ORDER BY time LIMIT 100',(stamp(),))],'markets':[dict(r) for r in c.execute('SELECT * FROM market')],'logs':[dict(r) for r in c.execute('SELECT * FROM logs ORDER BY id DESC LIMIT 100')]}
+        detected_today=sum(1 for r in c.execute("SELECT source,category,published FROM stories WHERE detected>=? AND published>=? AND status NOT IN ('stale','duplicate')",(stamp(day),stamp(now()-timedelta(minutes=cfg['max_age'])))) if date(r['published']) and now()-timedelta(minutes=freshness_minutes(cfg,r['source'],r['category']))<=date(r['published'])<=now()+timedelta(minutes=2))
+        return {'version':__version__,'weekly_jobs':weekly.list_jobs(store,summary=True),'weekly_schedule':weekly.next_slots(now()),'weekly_market_options':list(weekly.MARKETS),'cloud_ai':cloud_ai.readiness(),'editorial_flags':[dict(r) for r in c.execute('SELECT * FROM editorial_flags ORDER BY created DESC LIMIT 30')],'macro_observations':upgrade.macro_rows(c),'watchdog':upgrade.watchdog_rows(c.execute('SELECT * FROM sources'),SOURCES,now()),'confirmed_cost_estimate':weekly.used(c,confirmed=True),'detected_today':detected_today,'fomc_dates':[dict(r) for r in c.execute('SELECT * FROM fomc_dates WHERE day>=? ORDER BY day',(now().astimezone(ZoneInfo('America/New_York')).date().isoformat(),))],'counts':counts,'source_scan_metrics':[dict(r) for r in c.execute('SELECT * FROM source_scan_metrics')],'source_activity':[dict(r) for r in c.execute("SELECT source,COUNT(*) AS records,MAX(detected) AS last_detected,MAX(published) AS last_published FROM stories WHERE detected>=? GROUP BY source",(stamp(now()-timedelta(hours=24)),))],'provider_meta':[{'id':k,'name':v[0],'key_configured':not v[1] or bool(os.getenv(v[1],'').strip()),'watch':cfg['market_watch'].get(k,DEFAULT_WATCH[k])} for k,v in PROVIDERS.items()],'provider_health':[dict(r) for r in c.execute('SELECT * FROM provider_health')],'quotes':[dict(r) for r in c.execute('SELECT * FROM market_quotes ORDER BY provider,symbol')],'alerts':[dict(r) for r in c.execute('SELECT * FROM market_alerts ORDER BY id DESC LIMIT 30')],'credential_fields':dict(zip(KEYS,[bool(x.strip()) for x in credentials()])),'today':today,'cost':cost,'config':cfg,'armed':engine.armed,'running':engine.running,'credentials':engine.x_ready(),'x_account':engine.xaccount.status() if engine.oauth_mode() else {'mode':'legacy','ready':all(credentials())},'ai_usage':ai_summary(c),'database':'PostgreSQL' if store.postgres is not None else 'SQLite','hosted':bool(HOSTED_ORIGIN),'ollama_configured':bool(OLLAMA_URL),'sources':[dict(r) for r in c.execute('SELECT id,enabled,last,error FROM sources')],'source_meta':[{'id':s[0],'name':s[1],'category':s[3],'provenance':au.ORIGINS.get(s[0],(None,None))[0]} for s in SOURCES]+[{'id':r['id'],'name':r['name'],'category':'Custom','provenance':None} for r in upgrade.custom_sources(store)],'custom_feeds':upgrade.custom_sources(store),'calendar_advanced':upgrade.calendar_view(c),'calendar_checks':[dict(r) for r in c.execute('SELECT * FROM calendar_checks ORDER BY source')],'calendar_changes':[dict(r) for r in c.execute('SELECT * FROM calendar_changes ORDER BY detected DESC LIMIT 30')],'diagnostics':[dict(r) for r in c.execute('SELECT * FROM diagnostics ORDER BY service')],'date_calendar':[dict(r) for r in c.execute('SELECT * FROM calendar WHERE LENGTH(time)=10 AND time>=? ORDER BY time LIMIT 100',(now().date().isoformat(),))],'calendar':[dict(r) for r in c.execute('SELECT * FROM calendar WHERE LENGTH(time)>10 AND time>=? ORDER BY time LIMIT 100',(stamp(),))],'markets':[dict(r) for r in c.execute('SELECT * FROM market')],'logs':[dict(r) for r in c.execute('SELECT * FROM logs ORDER BY id DESC LIMIT 100')]}
+def story_view(row):
+    r=dict(row); original=r.get('title') or ''; name=editorial.publisher_suffix(original)
+    r['publisher']=name or publisher(r.get('url') or '') or r['source']
+    samples,lag=editorial.latency_stats([r],date)
+    r['detection_latency_seconds']=lag
+    if r['status'] in ('review','stale','duplicate') and not r.get('approved') and not r.get('evidence') and name and editorial.publisher_suffix(r.get('headline') or ''):
+        candidate=editorial.format_money(editorial.clean_title(r['headline'],r['source'],bool(au.trusted_origin(r['source'],r['url']))))
+        if publishable_headline(candidate):r['headline']=candidate
+    return r
+
 @app.get('/api/stories')
 def stories(status:str='all',q:str='',offset:int=0):
     with store.db() as c:
-        if status=='recent':
+        if status in ('recent','breaking'):
             cutoff=stamp(now()-timedelta(hours=24)); future=stamp(now()+timedelta(minutes=2)); term='%'+q[:200].lower()+'%'
-            return [dict(r) for r in c.execute("SELECT * FROM stories WHERE ((published>=? AND published<=?) OR (source='gdelt' AND published IS NULL AND detected>=?)) AND status NOT IN ('duplicate','rejected') AND (LOWER(title) LIKE ? OR LOWER(category) LIKE ?) ORDER BY COALESCE(published,detected) DESC,id DESC LIMIT 100 OFFSET ?",(cutoff,future,cutoff,term,term,max(0,offset)))]
+            return [story_view(r) for r in c.execute("SELECT * FROM stories WHERE ((published>=? AND published<=?) OR (source='gdelt' AND published IS NULL AND detected>=?)) AND status NOT IN ('duplicate','rejected') AND (LOWER(title) LIKE ? OR LOWER(category) LIKE ?)"+(" AND headline LIKE 'BREAKING:%'" if status=='breaking' else "")+" ORDER BY COALESCE(published,detected) DESC,id DESC LIMIT 100 OFFSET ?",(cutoff,future,cutoff,term,term,max(0,offset)))]
         cfg=store.config(); filters=cfg.get('source_max_age',{}); condition=''.join(' AND (source<>? OR published>=?)' for _ in filters) if status=='fresh' else ''; extra=[v for k in filters for v in (k,stamp(now()-timedelta(minutes=freshness_minutes(cfg,k))))] if status=='fresh' else []
-        return [dict(r) for r in c.execute("SELECT * FROM stories WHERE (CAST(? AS TEXT)='all' OR (CAST(? AS TEXT)='fresh' AND published>=? AND status NOT IN ('stale','duplicate')) OR (CAST(? AS TEXT)='discovery' AND published IS NULL) OR status=?) AND (LOWER(title) LIKE ? OR LOWER(category) LIKE ?)"+condition+" ORDER BY CASE WHEN published IS NULL THEN 1 ELSE 0 END,CASE WHEN published IS NULL THEN score ELSE 0 END DESC,published DESC,id DESC LIMIT 100 OFFSET ?",(status,status,stamp(now()-timedelta(minutes=store.config()['max_age'])),status,status,'%'+q[:200].lower()+'%','%'+q[:200].lower()+'%',*extra,max(0,offset)))]
+        if status=='fresh':
+            for internal,public in CATEGORY_MAP.items():
+                if public in cfg.get('category_max_age',{}):
+                    condition+=' AND (category<>? OR published>=?)';extra.extend((internal,stamp(now()-timedelta(minutes=min(cfg['max_age'],cfg['category_max_age'][public])))))
+        return [story_view(r) for r in c.execute("SELECT * FROM stories WHERE (CAST(? AS TEXT)='all' OR (CAST(? AS TEXT)='fresh' AND published>=? AND status NOT IN ('stale','duplicate')) OR (CAST(? AS TEXT)='discovery' AND published IS NULL) OR status=?) AND (LOWER(title) LIKE ? OR LOWER(category) LIKE ?)"+condition+" ORDER BY CASE WHEN published IS NULL THEN 1 ELSE 0 END,CASE WHEN published IS NULL THEN score ELSE 0 END DESC,published DESC,id DESC LIMIT 100 OFFSET ?",(status,status,stamp(now()-timedelta(minutes=store.config()['max_age'])),status,status,'%'+q[:200].lower()+'%','%'+q[:200].lower()+'%',*extra,max(0,offset)))]
 @app.post('/api/x/connect')
 def x_connect(req:Request,d:dict):
     if d.get('confirm')!='CONNECT X ACCOUNT':raise HTTPException(400,'Explicit account authorization required')
@@ -570,6 +608,7 @@ def story_related(id:int):
 def settings(d:dict):
     with engine.lock:
         validators={'ai_budget':lambda v:type(v) in (int,float) and math.isfinite(v) and 0<=v<=10000,'ai_input_price':lambda v:type(v) in (int,float) and math.isfinite(v) and 0<v<=10000,'ai_output_price':lambda v:type(v) in (int,float) and math.isfinite(v) and 0<v<=10000,'multi_source_auto':lambda v:type(v)==bool,'ai_provider':lambda v:v in ('ollama','groq','gemini','openai'),'source_first_party':lambda v:isinstance(v,dict) and all(k in au.ORIGINS and type(x)==bool for k,x in v.items()),'source_cloud_ai':lambda v:isinstance(v,dict) and all(k in ([x[0] for x in SOURCES]+[r['id'] for r in upgrade.custom_sources(store)]) and type(x)==bool for k,x in v.items()),'source_max_age':lambda v:isinstance(v,dict) and all(k in ([x[0] for x in SOURCES]+[r['id'] for r in upgrade.custom_sources(store)]) and type(x)==int and 5<=x<=360 for k,x in v.items()),'market_watch':lambda v:isinstance(v,dict) and all(k in PROVIDERS and isinstance(a,list) and len(a)<=20 and all(isinstance(x,str) and re.fullmatch(r'[A-Za-z0-9._:/-]{1,40}',x) for x in a) for k,a in v.items()),'market_thresholds':lambda v:isinstance(v,dict) and len(v)<=200 and all(isinstance(k,str) and len(k)<=100 and type(n) in (float,int) and math.isfinite(n) and .01<=n<=1000 for k,n in v.items()),'provider_enabled':lambda v:isinstance(v,dict) and all(k in PROVIDERS and type(x)==bool for k,x in v.items()),'source_publication':lambda v:isinstance(v,dict) and all(k in ([x[0] for x in SOURCES]+[r['id'] for r in upgrade.custom_sources(store)]) and type(x)==bool for k,x in v.items()),'mode':lambda v:v in ('simulation','manual','automatic'),'interval':lambda v:type(v)==int and 15<=v<=3600,'max_age':lambda v:type(v)==int and 5<=v<=360,'budget':lambda v:type(v) in (int,float) and 0<=v<=100000,'price':lambda v:type(v) in (int,float) and .001<=v<=10,'importance':lambda v:type(v)==int and 0<=v<=100,'paused':lambda v:type(v)==bool,'model':lambda v:isinstance(v,str) and bool(re.fullmatch(r'[\w.:/-]{1,80}',v)),'categories':lambda v:isinstance(v,list) and all(isinstance(x,str) and x in CATEGORIES for x in v) and len(v)==len(set(v)),'ai_enabled':lambda v:type(v)==bool,'editorial_style':lambda v:isinstance(v,str) and len(v)<=1000,'market_threshold':lambda v:type(v) in (int,float) and .5<=v<=25}
+        validators['category_max_age']=lambda v:isinstance(v,dict) and all(k in CATEGORIES and type(x)==int and 5<=x<=360 for k,x in v.items())
         validators.update({k:lambda v:type(v)==bool for k in ('weekly_recap','weekly_events','weekly_auto','weekly_ai','auto_ai_drafts')})
         validators.update({'weekly_format':lambda v:v in ('thread','long','manual'),'weekly_market_rights':lambda v:isinstance(v,list) and len(v)<=len(weekly.MARKETS) and all(isinstance(x,str) and x in weekly.MARKETS for x in v) and len(set(v))==len(v),'weekly_calendar_rights':lambda v:isinstance(v,list) and all(isinstance(x,str) and x in ('BLS','BEA','FOMC','FRED date only','Census','Bank of Canada') for x in v) and len(set(v))==len(v)})
         for k,v in d.items():
@@ -637,16 +676,16 @@ def eligibility(id:int):
     with store.db() as c:
         r=c.execute('SELECT * FROM stories WHERE id=?',(id,)).fetchone()
         if not r:raise HTTPException(404,'Story not found')
-        cfg=store.config();dt=date(r['published']);fresh=bool(dt and now()-timedelta(minutes=freshness_minutes(cfg,r['source']))<=dt<=now()+timedelta(minutes=2))
-        return {'status':r['status'],'reason':r['reason'],'fresh':fresh,'valid_headline':publishable_headline(r['headline'] or ''),'rights_configured':bool(cfg['source_publication'].get(r['source'],r['source'] in ('fed','bls','bea'))),'armed':engine.armed,'approved':bool(r['approved']),'note':'Preliminary diagnostics; final publisher rechecks evidence, account, duplicate status and budget.'}
+        cfg=store.config();dt=date(r['published']);fresh=bool(dt and now()-timedelta(minutes=freshness_minutes(cfg,r['source'],r['category']))<=dt<=now()+timedelta(minutes=2))
+        return {'status':r['status'],'reason':r['reason'],'fresh':fresh,'valid_headline':publishable_headline(r['headline'] or ''),'rights_configured':bool(cfg['source_publication'].get(r['source'],r['source'] in ('fed','bls','bea'))),'armed':engine.armed,'approved':bool(r['approved']),'source_enabled':bool(c.execute('SELECT enabled FROM sources WHERE id=?',(r['source'],)).fetchone() or r['source']=='market') and not bool(c.execute('SELECT 1 FROM sources WHERE id=? AND enabled=0',(r['source'],)).fetchone()),'editorial_flags':bool(c.execute('SELECT 1 FROM editorial_flags WHERE story=? OR related=?',(id,id)).fetchone()),'account_ready':engine.x_ready(),'within_budget':weekly.used(c)+cfg['price']<=cfg['budget']+1e-9,'freshness_limit_minutes':freshness_minutes(cfg,r['source'],r['category']),'detection_latency_seconds':story_view(r)['detection_latency_seconds'],'note':'Final send rechecks evidence, account, duplication and budget.'}
 @app.post('/api/story/{id}/review')
 def review(id:int,d:dict):
     if d.get('confirm')!='I VERIFIED THE FACTS AND PUBLICATION RIGHTS' or not publishable_headline(d.get('headline','')):raise HTTPException(400,'Valid headline and editorial attestation required')
     with engine.lock,store.db() as c:
-        r=c.execute('SELECT status,published,source FROM stories WHERE id=?',(id,)).fetchone()
+        r=c.execute('SELECT status,published,source,category FROM stories WHERE id=?',(id,)).fetchone()
         if not r or r['status'] not in ('ready','review','stale'):raise HTTPException(409,'Not reviewable')
         dt=date(d.get('published') or r['published']); cfg=store.config()
-        if not dt or not now()-timedelta(minutes=freshness_minutes(cfg,r['source']))<=dt<=now()+timedelta(minutes=2):raise HTTPException(400,'A verified, fresh publication timestamp is required')
+        if not dt or not now()-timedelta(minutes=freshness_minutes(cfg,r['source'],r['category']))<=dt<=now()+timedelta(minutes=2):raise HTTPException(400,'A verified, fresh publication timestamp is required')
         c.execute("UPDATE stories SET headline=?,published=?,approved=1,status='ready',reason='Operator verified facts, freshness and rights' WHERE id=?",(d['headline'],stamp(dt),id))
     return {'ok':True}
 @app.post('/api/story/{id}/publish')
@@ -718,7 +757,7 @@ def retry(id:int,d:dict):
         r=c.execute('SELECT * FROM retry_state WHERE story=?',(id,)).fetchone(); story=c.execute('SELECT * FROM stories WHERE id=?',(id,)).fetchone()
         if not r or not story or story['status']!='failed' or r['code']!=429 or date(r['not_before'])>now():raise HTTPException(409,'No eligible retry or cooldown still active')
         dt=date(story['published']);cfg=store.config()
-        if not dt or dt<now()-timedelta(minutes=freshness_minutes(cfg,story['source'])):raise HTTPException(409,'Story expired')
+        if not dt or dt<now()-timedelta(minutes=freshness_minutes(cfg,story['source'],story['category'])):raise HTTPException(409,'Story expired')
         engine.armed=False
         c.execute("UPDATE stories SET status='review',approved=0,reason='Explicit 429 rejected; review again before sending' WHERE id=?",(id,));c.execute('DELETE FROM retry_state WHERE story=?',(id,))
     return {'ok':True}
