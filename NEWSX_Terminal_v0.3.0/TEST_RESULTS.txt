@@ -1,0 +1,7 @@
+NEWSX v0.3.0 validation
+python -m unittest discover -s tests -q: 178 total, 165 passed, 13 skipped (dedicated PostgreSQL not configured), 0 failures; 24.929s.
+python tests/browser_smoke.py: PASS (actual headless Chromium, mocked HTTP; old refresh and 503, Sources, Settings, weekly preview, earnings tab, EPS surprise, search and active AI model display).
+python -m compileall -q newsx: PASS.
+node --check newsx/static/app.js: PASS.
+python benchmark_financial.py: synthetic 1000 earnings rows parsed and persisted in 0.0374s (26,716.1 rows/s), SQLite; no network. Not production throughput.
+No live provider, X, OpenAI, PostgreSQL, Docker, Railway or widget connection verified. No posts or billable calls made.
