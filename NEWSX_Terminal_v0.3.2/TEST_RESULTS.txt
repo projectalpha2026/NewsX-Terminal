@@ -1,0 +1,8 @@
+NEWSX v0.3.2 validation (offline)
+Python unittest: 190 discovered; 177 passed, 13 skipped (dedicated PostgreSQL database not configured), 0 failures; run 11.068s.
+Chromium / Playwright: PASS — inherited dashboard regression smoke test (slow/failing refresh, Sources, Settings, weekly Posts, calendar, multi-asset filters, history and blocker diagnostics).
+Chromium / Playwright: PASS — new boot test (session/login, actual progress milestones, retry on session/state failure, 10-second read timeout, partial news failure, reduced motion, quiet refresh, navigation loader, no startup mutations).
+Python compileall and JavaScript node --check: PASS.
+No new database schema or dependencies. No live financial API, X, AI, PostgreSQL, Docker, Windows or Railway tests. No X posts sent or billable API requests made by this validation.
+
+Git staged whitespace validation: PASS (fresh extraction of release ZIP).
