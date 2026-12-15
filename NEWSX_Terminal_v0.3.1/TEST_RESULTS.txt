@@ -1,0 +1,8 @@
+NEWSX v0.3.1 validation (offline)
+Python unittest: 190 discovered; 177 passed, 13 skipped (dedicated PostgreSQL database not configured), 0 failures; final run 11.025s.
+Chromium / Playwright: PASS, real Chromium with mocked HTTP; previous refresh, Sources, Settings, weekly posts, financial calendar, multi-asset filters, history and blocker diagnostics.
+Python compileall: PASS; JavaScript node --check: PASS.
+Synthetic SQLite benchmark: 1,000 snapshot writes in 3.076s (325.0/s); 62 watchlist rows assembled in 1.30 ms. Not measured network or Railway latency.
+Security regression coverage includes unauthenticated history, invalid provider / symbol paths, zero thresholds, restricted quote isolation, no quote-based news generation, legacy receipts retained, missing data, optional cap no-request default and existing auth/CSRF/publishing safeguards.
+No live financial API, X, AI, PostgreSQL, Docker, Windows or Railway tests. No X posts sent or billable API requests made by this validation.
+Git staged whitespace validation: passed after explicit Windows batch / source-code line-ending attributes.
