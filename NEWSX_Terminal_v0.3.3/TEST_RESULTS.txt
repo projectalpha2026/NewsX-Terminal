@@ -1,0 +1,16 @@
+NEWSX v0.3.3 — offline validation
+
+Python unittest discover -s tests -q: 217 total, 202 passed, 15 skipped, 0 failures/errors (12.364s).
+15 skips: real PostgreSQL integration tests require a disposable TEST_DATABASE_URL. The schema ledger, migration ordering, schema-11 to 12 upgrade and restart were also exercised with an offline SQL recorder. This is not a real PostgreSQL test.
+New v0.3.3 local tests: 21 passed; new PostgreSQL integration tests: 2 included but skipped.
+Python compileall and Node --check newsx/static/app.js: passed.
+Chromium mocked API smoke: passed (slow/failed responses, settings, weekly, multi-asset, blocker UI).
+Chromium mocked API boot: passed (milestones, login, retry, read timeout, reduced motion, quiet refresh, no startup mutations).
+Chromium mocked API editorial: passed (grouping, search, pagination, resolution state, dry run, evidence and unsafe-link rejection).
+
+Synthetic SQLite benchmark (benchmark_editorial.py):
+Synthetic SQLite reconciliation: 1000 pairs in 0.054s (18637.4 pairs/s), {'checked': 1000, 'resolved': 500, 'archived': 250, 'held': 250}
+Grouped alert page: 25 groups in 1.96ms; 250 genuine/ambiguous active alerts retained
+
+No real provider API, OpenAI or X publishing calls; no production database or Railway access. PostgreSQL, Docker, Windows launcher and hosted deployment unverified. Existing v0.3.2 limitations remain. See UPGRADE_V033.md.
+Git staged whitespace check: passed.
