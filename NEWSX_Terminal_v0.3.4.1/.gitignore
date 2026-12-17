@@ -1,0 +1,14 @@
+.venv/
+data/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.dpapi
+*.pem
+*.key
+*.zip
+.pytest_cache/

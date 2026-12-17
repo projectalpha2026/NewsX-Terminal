@@ -1,0 +1,6 @@
+NEWSX 0.3.4.1 — local hotfix validation
+Python unittest discover -s tests -q: 234 total, 218 passed, 16 skipped, 0 failures/errors (26.085s).
+Eight new local tests passed: literal SQL percent escaping, unbound SQL, bound values, executemany, error telemetry/recovery, skipped policy, corroboration exclusion, breaking filter.
+16 PostgreSQL tests skipped (including one new approval-and-mocked-send integration test): no dedicated TEST_DATABASE_URL or installed PostgreSQL server/driver in this environment.
+Chromium browser_approval.py passed: queue counts, batch hold reasons, confirmed arm/disarm button and top status. Other browser suites not rerun for this hotfix.
+Python compileall and JavaScript syntax passed. No production database, provider or X calls performed. No new migration or required environment variable.
