@@ -1,0 +1,9 @@
+NEWSX 0.3.5 — offline validation
+Full unittest discovery: 252 total, 235 passed, 17 skipped, 0 failures/errors (28.705s). One existing ResourceWarning about an unclosed SQLite test connection appeared; no test failure.
+17 targeted rapid tests passed (rerun after final priority pool/cache-key adjustment): 3.686s. Mocked scheduler startup to X submission: 2.076s. News/market sends and providers mocked, no billable requests.
+Five Chromium mock browser suites passed: dashboard, boot/Fuel Loader, editorial, approval/arm-disarm, and rapid source profile/market permissions/rolling counters.
+Synthetic approval benchmark: 100/100 eligible records moved to READY in 0.754s (132.6/s), without ingestion, AI, network or X.
+Direct mock pipeline: one synthetic news story plus one synthetic market observation ingested, approved and mock-confirmed in 0.070s, excluding scheduler and network.
+Python compileall and JavaScript syntax checks passed.
+17 real PostgreSQL integration tests skipped: no server, driver, or dedicated TEST_DATABASE_URL; package mirror DNS failed. Included schema-12→13 restart and rapid publishing integration test, with dedicated PostgreSQL 17 CI workflow. No actual PostgreSQL, Railway, live X, live data provider, Docker or Windows launcher validation. No production-ready claim.
+New additive migration: PostgreSQL 013; SQLite user_version 14. No new required API keys or variables. Live publishing starts disarmed. Market publishing starts opt-in.
