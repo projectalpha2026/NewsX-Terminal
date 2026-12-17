@@ -1,0 +1,11 @@
+CREATE TABLE IF NOT EXISTS editorial_flags(story BIGINT,related BIGINT,kind TEXT,reason TEXT,created TEXT,PRIMARY KEY(story,related,kind));
+CREATE INDEX IF NOT EXISTS editorial_related_idx ON editorial_flags(related);
+CREATE TABLE IF NOT EXISTS macro_observations(story BIGINT PRIMARY KEY,series TEXT,period TEXT,unit TEXT,actual DOUBLE PRECISION,previous_vintage DOUBLE PRECISION,forecast DOUBLE PRECISION,surprise DOUBLE PRECISION,forecast_source TEXT);
+CREATE INDEX IF NOT EXISTS macro_series_period_idx ON macro_observations(series,period,unit,story);
+CREATE TABLE IF NOT EXISTS forecasts(series TEXT,period TEXT,unit TEXT,value DOUBLE PRECISION,source TEXT,recorded TEXT,PRIMARY KEY(series,period,unit));
+CREATE TABLE IF NOT EXISTS fomc_statements(story BIGINT PRIMARY KEY,published TEXT,body TEXT,diff TEXT);
+CREATE TABLE IF NOT EXISTS feed_fingerprints(source TEXT,url TEXT,published TEXT,digest TEXT,PRIMARY KEY(source,url,published));
+CREATE TABLE IF NOT EXISTS retry_state(story BIGINT PRIMARY KEY,not_before TEXT,code INTEGER);
+CREATE INDEX IF NOT EXISTS stories_queue_fresh_idx ON stories(status,published,score DESC,id);
+CREATE INDEX IF NOT EXISTS stories_source_url_idx ON stories(source,url);
+INSERT INTO newsx_schema(version) VALUES (3) ON CONFLICT DO NOTHING;

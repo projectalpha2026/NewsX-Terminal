@@ -1,0 +1,8 @@
+NEWSX v0.3.4 — offline validation
+Python unittest discover -s tests -q: 225 total, 210 passed, 15 skipped, 0 failures/errors (25.036s).
+New v0.3.4 regression tests: 8 passed. Includes mocked X send of exact official BoE rate decision, broader CNBC/Reuters verbs, reapproval of official release after rights restoration, current vs stored diagnostic, risk, freshness and identity holds.
+15 PostgreSQL integration tests skipped: disposable TEST_DATABASE_URL not configured.
+Chromium mocked API suites: browser_smoke.py, browser_boot.py, browser_editorial.py, browser_approval.py all passed. New suite confirms queue/batch reasons and server-confirmed arm/disarm toggle.
+Offline trusted approval benchmark: 100/100 synthetic records moved to READY in 1.025s (97.5 approvals/s). SQLite only, no ingestion, AI or X requests.
+No production X, OpenAI, provider, PostgreSQL, Docker, Windows or Railway validation. No real posts sent. No new database migrations.
+Python compileall, JavaScript syntax and Git staged whitespace checks passed.
